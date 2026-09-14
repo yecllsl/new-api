@@ -367,6 +367,15 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	// Upstream-cost billing: same call-id injection as DoApiRequest — form
+	// requests (image edits, audio) share the capture layer in doRequest, so
+	// they must carry the join key too, otherwise settled rows would have audit
+	// fields but no litellm call id to join on.
+	if info.ChannelSetting.UpstreamCostBilling {
+		if reqID := c.GetString(common2.RequestIdKey); reqID != "" {
+			headers.Set("x-litellm-call-id", reqID)
+		}
+	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
 	headerOverride, err := processHeaderOverride(info, c)

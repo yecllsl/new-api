@@ -59,6 +59,7 @@ func TestSettleUpstreamCost_InvalidCostFallsBack(t *testing.T) {
 func TestSettleUpstreamCost_StreamPriceTable(t *testing.T) {
 	mustRegisterPriceTable(t)
 	ri := newUpstreamRelayInfo(1.1, &relaycommon.UpstreamBillingInfo{ModelID: "deployment1"})
+	ri.IsStream = true
 	usage := &dto.Usage{PromptTokens: 1240, CompletionTokens: 35}
 	usage.PromptTokensDetails.CachedTokens = 1104
 	res := SettleUpstreamCost(ri, usage)
@@ -72,8 +73,30 @@ func TestSettleUpstreamCost_StreamPriceTable(t *testing.T) {
 func TestSettleUpstreamCost_StreamUnknownDeployment(t *testing.T) {
 	mustRegisterPriceTable(t)
 	ri := newUpstreamRelayInfo(1.1, &relaycommon.UpstreamBillingInfo{ModelID: "missing"})
+	ri.IsStream = true
 	usage := &dto.Usage{PromptTokens: 100, CompletionTokens: 10}
 	assert.Nil(t, SettleUpstreamCost(ri, usage))
+}
+
+// TestSettleUpstreamCost_NonStreamWithoutCostHeader pins design §4.5 / R13:
+// the cost header is authoritative for non-stream responses, so a missing
+// header must fall back to ratio billing instead of being priced from the
+// deployment table (which for a usage-less response would bill zero).
+func TestSettleUpstreamCost_NonStreamWithoutCostHeader(t *testing.T) {
+	mustRegisterPriceTable(t)
+	ri := newUpstreamRelayInfo(1.1, &relaycommon.UpstreamBillingInfo{ModelID: "deployment1"})
+	usage := &dto.Usage{PromptTokens: 100, CompletionTokens: 10}
+	assert.Nil(t, SettleUpstreamCost(ri, usage))
+}
+
+// TestSettleUpstreamCost_NegativeUsageFallsBack pins the billing-safety
+// invariant: negative token counts from the upstream payload must not turn
+// into a negative charge (a credit).
+func TestSettleUpstreamCost_NegativeUsageFallsBack(t *testing.T) {
+	mustRegisterPriceTable(t)
+	ri := newUpstreamRelayInfo(1.1, &relaycommon.UpstreamBillingInfo{ModelID: "deployment1"})
+	ri.IsStream = true
+	assert.Nil(t, SettleUpstreamCost(ri, &dto.Usage{PromptTokens: 10, CompletionTokens: -1000}))
 }
 
 func TestSettleUpstreamCost_SaturationClamps(t *testing.T) {
@@ -111,6 +134,7 @@ func TestSettleUpstreamCost_StreamNonStreamConsistency(t *testing.T) {
 	usage := &dto.Usage{PromptTokens: 1240, CompletionTokens: 35}
 	usage.PromptTokensDetails.CachedTokens = 1104
 	stream := newUpstreamRelayInfo(1.1, &relaycommon.UpstreamBillingInfo{ModelID: "deployment1"})
+	stream.IsStream = true
 	a := SettleUpstreamCost(nonStream, nil)
 	b := SettleUpstreamCost(stream, usage)
 	require.NotNil(t, a)

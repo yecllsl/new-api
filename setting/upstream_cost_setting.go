@@ -2,6 +2,7 @@ package setting
 
 import (
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"github.com/shopspring/decimal"
@@ -54,6 +55,11 @@ func UpdateLitellmDeploymentPriceByJSONString(value string) error {
 			if err != nil {
 				return err
 			}
+		}
+		// Billing safety: a negative unit price would produce a negative charge
+		// (a credit) on a stream price-table row, so reject the whole table.
+		if in.IsNegative() || out.IsNegative() || cacheRead.IsNegative() {
+			return fmt.Errorf("negative price for deployment %s", id)
 		}
 		table[id] = UpstreamDeploymentPrice{In: in, Out: out, CacheRead: cacheRead}
 	}

@@ -34,4 +34,14 @@ func TestUpdateLitellmDeploymentPrice(t *testing.T) {
 	require.Error(t, UpdateLitellmDeploymentPriceByJSONString(`{bad`))
 	_, ok = GetUpstreamDeploymentPrice("deployment2")
 	assert.True(t, ok)
+
+	// 负单价（会产生负费用=给用户返 credit）→ 整表拒绝，旧表保留
+	require.Error(t, UpdateLitellmDeploymentPriceByJSONString(
+		`{"deployment3":{"in":-0.0001,"out":0.0003}}`))
+	require.Error(t, UpdateLitellmDeploymentPriceByJSONString(
+		`{"deployment3":{"in":0.0001,"out":0.0003,"cache_read":-1}}`))
+	_, ok = GetUpstreamDeploymentPrice("deployment3")
+	assert.False(t, ok)
+	_, ok = GetUpstreamDeploymentPrice("deployment2")
+	assert.True(t, ok)
 }

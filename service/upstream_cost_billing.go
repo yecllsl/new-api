@@ -61,8 +61,14 @@ func SettleUpstreamCost(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) *Ups
 		}
 		cost = parsed
 	} else {
+		if !relayInfo.IsStream {
+			// 非流式响应的权威成本是 x-litellm-response-cost 头；缺失时必须回退倍率
+			// 计费并告警，不得用价目表公式替代（设计 §4.5 兜底表 / R13）。
+			logUpstreamCostFallback(relayInfo, "non-stream response without cost header")
+			return nil
+		}
 		if usage == nil {
-			logUpstreamCostFallback(relayInfo, "stream request without usage")
+			logUpstreamCostFallback(relayInfo, "missing usage")
 			return nil
 		}
 		price, ok := setting.GetUpstreamDeploymentPrice(billing.ModelID)
@@ -78,6 +84,15 @@ func SettleUpstreamCost(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) *Ups
 		cost = decimal.NewFromInt(prompt).Mul(price.In).
 			Add(decimal.NewFromInt(cached).Mul(price.CacheRead)).
 			Add(decimal.NewFromInt(int64(usage.CompletionTokens)).Mul(price.Out))
+	}
+
+	// Billing safety invariant (AGENTS.md): a charge must never be negative.
+	// Cached/completion token counts come from the upstream payload and the
+	// price table is operator-supplied, so the composed cost is validated here
+	// before it can reach settlement (a negative quota would credit the user).
+	if cost.IsNegative() {
+		logUpstreamCostFallback(relayInfo, fmt.Sprintf("negative computed cost %s", cost.String()))
+		return nil
 	}
 
 	fee := cost.Mul(dMarkup)
