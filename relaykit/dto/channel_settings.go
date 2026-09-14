@@ -24,6 +24,14 @@ type ChannelSettings struct {
 	// HTTP2ConnectionShards spreads HTTP/2 traffic across N independent transports
 	// (1-8). Zero/unset means 1. Ignored when HTTPProtocol is "http1".
 	HTTP2ConnectionShards int `json:"http2_connection_shards,omitempty"`
+	// UpstreamCostBilling enables litellm upstream-cost billing for this channel:
+	// fee = litellm cost × UpstreamCostMarkup, computed at settle time and written
+	// straight into logs/users/quota_data. JSON-only setting, no schema migration.
+	UpstreamCostBilling bool `json:"upstream_cost_billing,omitempty"`
+	// UpstreamCostMarkup multiplies the litellm cost; values <= 0 are normalized
+	// to 1.0 at settle time (anti-misconfiguration: zero/negative markup would
+	// produce zero/negative charges).
+	UpstreamCostMarkup float64 `json:"upstream_cost_markup,omitempty"`
 }
 
 const (
