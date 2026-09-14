@@ -97,3 +97,38 @@ func logUpstreamCostFallback(relayInfo *relaycommon.RelayInfo, reason string) {
 		"upstream cost billing fallback: reason=%s, request_id=%s, upstream_model_id=%s",
 		reason, relayInfo.RequestId, modelID))
 }
+
+// AppendUpstreamCostLogInfo stamps the consume log's `other` map with the
+// upstream-cost billing audit fields (design §4.2 P5) and returns the
+// extraContent fragment for the log content line. Fallback rows are marked
+// billing_price_source=ratio_fallback so recon can pick them up.
+func AppendUpstreamCostLogInfo(other map[string]interface{}, relayInfo *relaycommon.RelayInfo, summary textQuotaSummary, extraContent []string) []string {
+	if relayInfo == nil || relayInfo.ChannelMeta == nil || !relayInfo.ChannelSetting.UpstreamCostBilling {
+		return extraContent
+	}
+	if summary.UpstreamBilling != nil {
+		other["billing_price_source"] = "litellm_upstream_cost"
+		other["upstream_cost_usd"] = summary.UpstreamBilling.CostUSD.StringFixed(8)
+		other["upstream_markup"] = summary.UpstreamBilling.Markup
+		if relayInfo.UpstreamBilling != nil {
+			other["upstream_model_id"] = relayInfo.UpstreamBilling.ModelID
+		}
+		extraContent = append(extraContent, fmt.Sprintf(
+			"上游成本口径 cost=$%s × markup %.2f（含工具/音频等上游成本）",
+			summary.UpstreamBilling.CostUSD.StringFixed(6),
+			summary.UpstreamBilling.Markup,
+		))
+	} else {
+		other["billing_price_source"] = "ratio_fallback"
+	}
+	return extraContent
+}
+
+// TieredSettleAllowed gates tiered (billingexpr) settlement in
+// PostTextConsumeQuota. Upstream-cost rows skip tiered settlement: the litellm
+// cost already includes the full upstream cost composition, so tiered
+// expression semantics (per-token pricing) must not overwrite the settle
+// quota (V3-T1).
+func TieredSettleAllowed(originUsage *dto.Usage, summary textQuotaSummary) bool {
+	return originUsage != nil && summary.UpstreamBilling == nil
+}

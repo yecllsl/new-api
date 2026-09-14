@@ -66,6 +66,7 @@ type textQuotaSummary struct {
 	AudioInputPrice        float64
 	ToolSurchargeItems     []ToolSurchargeItem
 	ToolCallSurchargeQuota decimal.Decimal
+	UpstreamBilling        *UpstreamCostBillingResult
 }
 
 // hasBillableUsage reports whether this request should incur any charge.
@@ -229,6 +230,11 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 // effectiveBillingUsage; PostTextConsumeQuota performs that remap once and shares
 // the result with tiered billing, affinity observation and logging.
 func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textQuotaSummary {
+	// Upstream-cost billing must tell a genuinely absent usage from the token
+	// estimate synthesized below: a stream request without usage falls back to
+	// ratio billing (design §4.3) instead of billing the estimate against the
+	// price table.
+	usageMissing := usage == nil
 	summary := textQuotaSummary{
 		ModelName:            relayInfo.OriginModelName,
 		TokenName:            ctx.GetString("token_name"),
@@ -299,9 +305,24 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 	ratio := dModelRatio.Mul(dGroupRatio)
 	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
+	if relayInfo.ChannelMeta != nil && relayInfo.ChannelSetting.UpstreamCostBilling {
+		settleUsage := usage
+		if usageMissing {
+			settleUsage = nil
+		}
+		if result := SettleUpstreamCost(relayInfo, settleUsage); result != nil {
+			summary.Quota = result.Quota
+			noteQuotaClamp(relayInfo, result.Clamp)
+			summary.UpstreamBilling = result
+		}
+	}
 
 	var audioInputQuota decimal.Decimal
-	if !relayInfo.PriceData.UsePrice {
+	if summary.UpstreamBilling != nil {
+		// quota computed from litellm upstream cost; skip ratio/price math.
+		// ToolCallSurcharge is intentionally not added: litellm cost already
+		// includes upstream tool billing (design §4.3).
+	} else if !relayInfo.PriceData.UsePrice {
 		baseTokens := dPromptTokens
 
 		var cachedTokensWithRatio decimal.Decimal
@@ -375,7 +396,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		noteQuotaClamp(relayInfo, clamp)
 	}
 
-	if !summary.hasBillableUsage() {
+	if summary.UpstreamBilling != nil {
+		// 上游成本行为正但四舍五入后为 0 时仍保底 1 quota；cost=0 合法（免费/mock 档 → quota=0）
+		if summary.UpstreamBilling.CostUSD.IsPositive() && summary.Quota == 0 {
+			summary.Quota = 1
+		}
+	} else if !summary.hasBillableUsage() {
 		summary.Quota = 0
 	} else if !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
@@ -409,7 +435,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 
 	var tieredResult *billingexpr.TieredResult
 	tieredBillingApplied := false
-	if originUsage != nil {
+	if TieredSettleAllowed(originUsage, summary) {
 		var tieredUsedVars map[string]bool
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVars(snap.ExprString)
@@ -422,22 +448,24 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
-	for _, item := range summary.ToolSurchargeItems {
-		q := decimal.NewFromFloat(item.Price).
-			Mul(decimal.NewFromInt(int64(item.Count))).
-			Div(decimal.NewFromInt(1000)).
-			Mul(decimal.NewFromFloat(summary.GroupRatio)).
-			Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-		extraContent = append(extraContent, fmt.Sprintf(
-			"%s 调用 %d 次，调用花费 %s",
-			item.Name,
-			item.Count,
-			logger.LogQuota(common.QuotaFromDecimal(q)),
-		))
-	}
-	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
-		q := decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", logger.LogQuota(common.QuotaFromDecimal(q))))
+	if summary.UpstreamBilling == nil {
+		for _, item := range summary.ToolSurchargeItems {
+			q := decimal.NewFromFloat(item.Price).
+				Mul(decimal.NewFromInt(int64(item.Count))).
+				Div(decimal.NewFromInt(1000)).
+				Mul(decimal.NewFromFloat(summary.GroupRatio)).
+				Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+			extraContent = append(extraContent, fmt.Sprintf(
+				"%s 调用 %d 次，调用花费 %s",
+				item.Name,
+				item.Count,
+				logger.LogQuota(common.QuotaFromDecimal(q)),
+			))
+		}
+		if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
+			q := decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+			extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", logger.LogQuota(common.QuotaFromDecimal(q))))
+		}
 	}
 
 	if !summary.hasBillableUsage() {
@@ -462,7 +490,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("模型 %s", summary.ModelName))
 	}
 
-	logContent := strings.Join(extraContent, ", ")
 	var other map[string]interface{}
 	if summary.IsClaudeUsageSemantic {
 		other = GenerateClaudeOtherInfo(ctx, relayInfo,
@@ -477,6 +504,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
+	extraContent = AppendUpstreamCostLogInfo(other, relayInfo, summary, extraContent)
+	logContent := strings.Join(extraContent, ", ")
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
 	}
