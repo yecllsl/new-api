@@ -162,6 +162,11 @@ type RelayInfo struct {
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
 
+	// UpstreamBilling carries litellm billing headers captured at request time,
+	// consumed by the upstream-cost billing settle branch (service layer).
+	// Nil when the channel has UpstreamCostBilling disabled or no headers arrived.
+	UpstreamBilling *UpstreamBillingInfo
+
 	Request dto.Request
 
 	// RequestConversionChain records request format conversions in order, e.g.

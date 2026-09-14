@@ -326,6 +326,15 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	// Upstream-cost billing: propagate the new-api request_id as the litellm
+	// call id so SpendLogs.metadata.litellm_call_id == logs.request_id per
+	// request (join key, design §5.1). Applied after SetupRequestHeader and
+	// before header overrides, so an explicit override can still win.
+	if info.ChannelSetting.UpstreamCostBilling {
+		if reqID := c.GetString(common2.RequestIdKey); reqID != "" {
+			headers.Set("x-litellm-call-id", reqID)
+		}
+	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
 	headerOverride, err := processHeaderOverride(info, c)
@@ -551,6 +560,14 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
 		c.Set(common2.UpstreamRequestIdKey, upID)
+	}
+
+	// Upstream-cost billing: capture litellm's per-request billing headers at
+	// the shared transport layer (DoApiRequest/DoFormRequest both pass through
+	// here) so streaming and non-streaming responses are covered alike.
+	// Capture is passive; settlement stays gated by the channel setting.
+	if info.ChannelSetting.UpstreamCostBilling {
+		info.UpstreamBilling = common.ParseLitellmBillingHeaders(resp.Header)
 	}
 
 	_ = req.Body.Close()
