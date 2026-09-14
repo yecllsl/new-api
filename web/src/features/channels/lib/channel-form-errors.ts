@@ -43,6 +43,8 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'http2_connection_shards',
   'system_prompt',
   'system_prompt_override',
+  'upstream_cost_billing',
+  'upstream_cost_markup',
   'allow_service_tier',
   'disable_store',
   'allow_safety_identifier',

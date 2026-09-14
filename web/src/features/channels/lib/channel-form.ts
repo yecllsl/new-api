@@ -77,6 +77,19 @@ function isOptionalProxyURL(value: string | undefined): boolean {
 export const HTTP_PROTOCOL_AUTO = 'auto'
 export const HTTP_PROTOCOL_HTTP1 = 'http1'
 export const MAX_HTTP2_CONNECTION_SHARDS = 8
+// Neutral default for the upstream cost multiplier (fee = upstream cost × markup).
+export const UPSTREAM_COST_MARKUP_DEFAULT = 1
+
+export function normalizeUpstreamCostMarkup(
+  value: number | undefined | null
+): number {
+  if (value == null || Number.isNaN(value) || value <= 0) {
+    // The backend normalizes values <= 0 to 1 at settle time; mirror it here so
+    // the saved JSON and the billed multiplier never disagree.
+    return UPSTREAM_COST_MARKUP_DEFAULT
+  }
+  return value
+}
 
 export function normalizeHttpProtocol(
   value: string | undefined | null
@@ -266,6 +279,8 @@ export const channelFormSchema = z
     pass_through_body_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
+    upstream_cost_billing: z.boolean().optional(),
+    upstream_cost_markup: z.number().nonnegative().optional(),
     // Type-specific settings (stored in settings JSON)
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
@@ -447,6 +462,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   pass_through_body_enabled: false,
   system_prompt: '',
   system_prompt_override: false,
+  upstream_cost_billing: false,
+  upstream_cost_markup: UPSTREAM_COST_MARKUP_DEFAULT,
   // Type-specific settings
   is_enterprise_account: false,
   vertex_key_type: 'json',
@@ -488,6 +505,8 @@ export function transformChannelToFormDefaults(
     pass_through_body_enabled: false,
     system_prompt: '',
     system_prompt_override: false,
+    upstream_cost_billing: false,
+    upstream_cost_markup: UPSTREAM_COST_MARKUP_DEFAULT,
   }
 
   if (channel.setting) {
@@ -507,6 +526,10 @@ export function transformChannelToFormDefaults(
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
+        upstream_cost_billing: parsed.upstream_cost_billing === true,
+        upstream_cost_markup: normalizeUpstreamCostMarkup(
+          parsed.upstream_cost_markup
+        ),
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -641,6 +664,17 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     settingObj.http_protocol = HTTP_PROTOCOL_HTTP1
   } else if (shards > 1) {
     settingObj.http2_connection_shards = shards
+  }
+
+  // Upstream cost billing is written only while enabled: turning the switch off
+  // must clear the flag from the stored JSON, not persist `false` plus a stale
+  // markup that a later backend change could misread.
+  if (formData.upstream_cost_billing) {
+    settingObj.upstream_cost_billing = true
+    const markup = normalizeUpstreamCostMarkup(formData.upstream_cost_markup)
+    if (markup !== UPSTREAM_COST_MARKUP_DEFAULT) {
+      settingObj.upstream_cost_markup = markup
+    }
   }
 
   return JSON.stringify(settingObj)

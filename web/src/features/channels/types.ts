@@ -88,6 +88,10 @@ export interface ChannelSettings {
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string
   http2_connection_shards?: number
+  /** Bill from the upstream reported cost (litellm x-litellm-response-cost) instead of model ratios. */
+  upstream_cost_billing?: boolean
+  /** Multiplier applied to the upstream reported cost; values <= 0 are normalized to 1 at settle time. */
+  upstream_cost_markup?: number
 }
 
 export interface ChannelOtherSettings {

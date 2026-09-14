@@ -295,6 +295,8 @@ const SENSITIVE_FORM_FIELDS = [
   'pass_through_body_enabled',
   'system_prompt',
   'system_prompt_override',
+  'upstream_cost_billing',
+  'upstream_cost_markup',
   'allow_service_tier',
   'disable_store',
   'allow_safety_identifier',
@@ -347,6 +349,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
     values.system_prompt_override ||
+    values.upstream_cost_billing ||
     (values.http_protocol && values.http_protocol !== 'auto') ||
     (values.http2_connection_shards != null &&
       values.http2_connection_shards > 1) ||
@@ -765,6 +768,7 @@ export function ChannelMutateDrawer({
   const currentHttp2ConnectionShards = form.watch('http2_connection_shards')
   const currentSystemPrompt = form.watch('system_prompt')
   const currentSystemPromptOverride = form.watch('system_prompt_override')
+  const currentUpstreamCostBilling = form.watch('upstream_cost_billing')
   const currentAllowServiceTier = form.watch('allow_service_tier')
   const currentDisableStore = form.watch('disable_store')
   const currentAllowSafetyIdentifier = form.watch('allow_safety_identifier')
@@ -1040,6 +1044,7 @@ export function ChannelMutateDrawer({
     currentProxy?.trim() ||
     currentSystemPrompt?.trim() ||
     currentSystemPromptOverride ||
+    currentUpstreamCostBilling ||
     (currentHttpProtocol && currentHttpProtocol !== 'auto') ||
     (currentHttp2ConnectionShards != null && currentHttp2ConnectionShards > 1)
   )
@@ -4246,6 +4251,31 @@ export function ChannelMutateDrawer({
 
                               <FormField
                                 control={form.control}
+                                name='upstream_cost_billing'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel>
+                                        {t('Upstream Cost Billing')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Bill from the upstream reported cost instead of model ratios; falls back to ratio billing when the upstream cost is unavailable'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
                                 name='disable_task_polling_sleep'
                                 render={({ field }) => (
                                   <FormItem className='flex items-center justify-between px-4 py-3'>
@@ -4407,6 +4437,50 @@ export function ChannelMutateDrawer({
                                           )
                                         : t(
                                             'Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).'
+                                          )}
+                                    </FormDescription>
+                                    <FormMessage />
+                                  </FormItem>
+                                )
+                              }}
+                            />
+
+                            <FormField
+                              control={form.control}
+                              name='upstream_cost_markup'
+                              render={({ field }) => {
+                                const billingDisabled =
+                                  !currentUpstreamCostBilling
+                                return (
+                                  <FormItem>
+                                    <FormLabel>
+                                      {t('Upstream Cost Markup')}
+                                    </FormLabel>
+                                    <FormControl>
+                                      <Input
+                                        type='number'
+                                        step='0.01'
+                                        min='0'
+                                        disabled={billingDisabled}
+                                        placeholder='1'
+                                        {...field}
+                                        value={field.value ?? ''}
+                                        onChange={(e) =>
+                                          field.onChange(
+                                            e.target.value === ''
+                                              ? undefined
+                                              : Number(e.target.value)
+                                          )
+                                        }
+                                      />
+                                    </FormControl>
+                                    <FormDescription>
+                                      {billingDisabled
+                                        ? t(
+                                            'Enable upstream cost billing to apply a markup'
+                                          )
+                                        : t(
+                                            'Multiplier applied to the upstream reported cost (values <= 0 are treated as 1)'
                                           )}
                                     </FormDescription>
                                     <FormMessage />
