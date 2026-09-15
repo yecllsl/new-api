@@ -330,6 +330,52 @@ export function hasAnyCacheTokens(
   )
 }
 
+/**
+ * Upstream price (USD per 1M tokens) a log row was billed at, i.e. the litellm
+ * unit price recorded at settle time times the channel markup. Null for rows
+ * settled by ratio (and for legacy rows without the stamped prices), so callers
+ * keep the ratio-based display instead.
+ */
+export interface UpstreamUnitPricePerM {
+  input: number
+  output?: number
+  cacheRead?: number
+}
+
+export function getUpstreamUnitPricePerM(
+  other: LogOtherData | null
+): UpstreamUnitPricePerM | null {
+  if (other?.billing_price_source !== 'litellm_upstream_cost') return null
+  const input = toPricePerMillion(
+    other.upstream_input_price_usd,
+    other.upstream_markup
+  )
+  if (input == null) return null
+  return {
+    input,
+    output:
+      toPricePerMillion(
+        other.upstream_output_price_usd,
+        other.upstream_markup
+      ) ?? undefined,
+    cacheRead:
+      toPricePerMillion(
+        other.upstream_cache_read_price_usd,
+        other.upstream_markup
+      ) ?? undefined,
+  }
+}
+
+function toPricePerMillion(
+  pricePerToken: string | undefined,
+  markup: number | undefined
+): number | null {
+  if (!pricePerToken) return null
+  const perToken = Number(pricePerToken)
+  if (!Number.isFinite(perToken) || perToken < 0) return null
+  return perToken * (markup ?? 1) * 1000000
+}
+
 export function getTieredBillingSummary(
   other: LogOtherData | null
 ): TieredBillingSummary | null {

@@ -50,3 +50,21 @@ func TestParseLitellmBillingHeadersStreamSubCostsOnly(t *testing.T) {
 	assert.False(t, b.HasCost)
 	assert.Empty(t, b.CostRaw)
 }
+
+// TestParseLitellmBillingHeadersSubCosts pins the per-component cost split a
+// non-stream response carries; the settle branch turns it into the upstream
+// unit price shown in the log UI.
+func TestParseLitellmBillingHeadersSubCosts(t *testing.T) {
+	h := http.Header{}
+	h.Set("x-litellm-model-id", "deployment1")
+	h.Set("x-litellm-response-cost", "0.230015")
+	h.Set("x-litellm-response-cost-input", "0.08")
+	h.Set("x-litellm-response-cost-output", "0.15")
+	h.Set("x-litellm-response-cost-cache-read", "0.000015")
+
+	b := ParseLitellmBillingHeaders(h)
+	require.NotNil(t, b)
+	assert.Equal(t, "0.08", b.InputCostRaw)
+	assert.Equal(t, "0.15", b.OutputCostRaw)
+	assert.Equal(t, "0.000015", b.CacheReadCostRaw)
+}

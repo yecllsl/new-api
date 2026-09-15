@@ -71,6 +71,7 @@ import {
   parseAuditLine,
   decodeBillingExprB64,
   getTieredBillingSummary,
+  getUpstreamUnitPricePerM,
   hasAnyCacheTokens,
   isViolationFeeLog,
   getFirstResponseTimeColor,
@@ -234,6 +235,9 @@ function BillingBreakdown(props: {
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
   const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
   const baseInputUSD = other.model_ratio != null ? other.model_ratio * 2.0 : 0
+  // Rows settled from the litellm cost are priced by the upstream, not by the
+  // model ratio, so their unit prices come from the recorded litellm prices.
+  const upstreamPrice = getUpstreamUnitPricePerM(other)
 
   if (isTieredExpr) {
     rows.push({
@@ -269,17 +273,34 @@ function BillingBreakdown(props: {
     }
   } else {
     rows.push({ label: t('Billing Mode'), value: t('Per-token') })
-    if (other.model_ratio != null) {
+    if (upstreamPrice) {
+      rows.push({
+        label: t('Input'),
+        value: `${fmtPrice(upstreamPrice.input)}/M`,
+      })
+      if (upstreamPrice.output != null) {
+        rows.push({
+          label: t('Output'),
+          value: `${fmtPrice(upstreamPrice.output)}/M`,
+        })
+      }
+      if (upstreamPrice.cacheRead != null && hasAnyCacheTokens(other)) {
+        rows.push({
+          label: t('Cache Read'),
+          value: `${fmtPrice(upstreamPrice.cacheRead)}/M`,
+        })
+      }
+    } else if (other.model_ratio != null) {
       rows.push({
         label: t('Input'),
         value: `${fmtPrice(baseInputUSD)}/M`,
       })
-    }
-    if (other.completion_ratio != null && other.model_ratio != null) {
-      rows.push({
-        label: t('Output'),
-        value: `${fmtPrice(baseInputUSD * other.completion_ratio)}/M`,
-      })
+      if (other.completion_ratio != null) {
+        rows.push({
+          label: t('Output'),
+          value: `${fmtPrice(baseInputUSD * other.completion_ratio)}/M`,
+        })
+      }
     }
   }
 
@@ -293,7 +314,9 @@ function BillingBreakdown(props: {
     })
   }
 
-  if (!isTieredExpr && isClaude && hasAnyCacheTokens(other)) {
+  // Upstream-priced rows already show the litellm cache price above, so the
+  // ratio-derived cache rows would contradict it.
+  if (!isTieredExpr && !upstreamPrice && isClaude && hasAnyCacheTokens(other)) {
     if (other.cache_ratio != null && other.cache_ratio !== 1) {
       rows.push({
         label: t('Cache Read'),
@@ -329,7 +352,9 @@ function BillingBreakdown(props: {
     }
   }
 
-  if (!isTieredExpr) {
+  // Same reasoning as the cache rows above: these prices are derived from the
+  // model ratio, which does not price an upstream-settled row.
+  if (!isTieredExpr && !upstreamPrice) {
     if (other.audio_ratio != null && other.audio_ratio !== 1) {
       rows.push({
         label: t('Audio input'),

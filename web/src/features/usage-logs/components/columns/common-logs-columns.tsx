@@ -45,6 +45,7 @@ import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
   getTieredBillingSummary,
+  getUpstreamUnitPricePerM,
   hasAnyCacheTokens,
   parseLogOther,
   isViolationFeeLog,
@@ -167,9 +168,26 @@ function buildTypeDetailSegments(
     const text = prices.join(' / ')
     return showUnit ? `${text}/M` : text
   }
+  // Rows settled from the litellm cost are priced by the upstream, not by the
+  // model ratio, so show the price they were actually billed at.
+  const upstreamPrice = getUpstreamUnitPricePerM(other)
   const isTieredExpr = other.billing_mode === 'tiered_expr'
   const tieredSummary = getTieredBillingSummary(other)
-  if (isTieredExpr) {
+  if (upstreamPrice) {
+    const upstreamEntries = [formatPriceCompact(upstreamPrice.input)]
+    if (upstreamPrice.output != null) {
+      upstreamEntries.push(formatPriceCompact(upstreamPrice.output))
+    }
+    segments.push({
+      text: `${t('Upstream')} · ${formatPriceList(upstreamEntries, true)}`,
+    })
+    if (upstreamPrice.cacheRead != null && hasAnyCacheTokens(other)) {
+      segments.push({
+        text: `${t('Cache')} ${formatPriceCompact(upstreamPrice.cacheRead)}`,
+        muted: true,
+      })
+    }
+  } else if (isTieredExpr) {
     if (tieredSummary) {
       const baseEntries = tieredSummary.priceEntries
         .filter((entry) => ['inputPrice', 'outputPrice'].includes(entry.field))

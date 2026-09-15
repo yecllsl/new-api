@@ -3,8 +3,11 @@ package common
 import "net/http"
 
 const (
-	litellmModelIDHeader = "X-Litellm-Model-Id"
-	litellmCostHeader    = "X-Litellm-Response-Cost"
+	litellmModelIDHeader       = "X-Litellm-Model-Id"
+	litellmCostHeader          = "X-Litellm-Response-Cost"
+	litellmInputCostHeader     = "X-Litellm-Response-Cost-Input"
+	litellmOutputCostHeader    = "X-Litellm-Response-Cost-Output"
+	litellmCacheReadCostHeader = "X-Litellm-Response-Cost-Cache-Read"
 )
 
 // UpstreamBillingInfo carries per-request litellm billing headers captured at
@@ -15,6 +18,13 @@ type UpstreamBillingInfo struct {
 	ModelID string
 	CostRaw string
 	HasCost bool
+	// Sub-cost split reported by litellm, also kept as raw strings. Only
+	// non-stream responses carry real values: a streaming response sends these
+	// headers before usage is known, so they arrive as zero and the settle
+	// branch falls back to the deployment price table.
+	InputCostRaw     string
+	OutputCostRaw    string
+	CacheReadCostRaw string
 }
 
 // ParseLitellmBillingHeaders extracts billing headers from an upstream
@@ -33,5 +43,8 @@ func ParseLitellmBillingHeaders(header http.Header) *UpstreamBillingInfo {
 		billing.CostRaw = cost
 		billing.HasCost = true
 	}
+	billing.InputCostRaw = header.Get(litellmInputCostHeader)
+	billing.OutputCostRaw = header.Get(litellmOutputCostHeader)
+	billing.CacheReadCostRaw = header.Get(litellmCacheReadCostHeader)
 	return billing
 }

@@ -224,6 +224,18 @@ export interface LogOtherData {
   po?: string[]
   billing_source?: string
   group?: string
+  // Upstream-cost billing (litellm channels with upstream-cost billing enabled).
+  // billing_price_source is 'litellm_upstream_cost' when the row was settled
+  // from the litellm cost and 'ratio_fallback' when it fell back to ratio
+  // billing. The remaining fields carry the settle audit trail and the litellm
+  // per-token prices (USD, before markup) the row was billed at.
+  billing_price_source?: string
+  upstream_cost_usd?: string
+  upstream_markup?: number
+  upstream_model_id?: string
+  upstream_input_price_usd?: string
+  upstream_output_price_usd?: string
+  upstream_cache_read_price_usd?: string
   stream_status?: {
     status?: string
     end_reason?: string
