@@ -445,7 +445,11 @@ export function ApiKeysMutateDrawer({
       : null
 
   const ratePreviewPayload: RatePreviewRequest | null =
-    open && workbenchEnabled && capabilities && !maxRateError
+    open &&
+    workbenchEnabled &&
+    capabilities &&
+    isFormInitialized &&
+    !maxRateError
       ? {
           group: selectedGroup || 'route-cost',
           modality: selection.modality,
@@ -942,7 +946,7 @@ export function ApiKeysMutateDrawer({
       <SheetContent
         className={
           workbenchEnabled
-            ? sideWorkbenchContentClassName()
+            ? sideWorkbenchContentClassName('zz-workbench')
             : sideDrawerContentClassName('max-w-none sm:!max-w-[620px]')
         }
       >

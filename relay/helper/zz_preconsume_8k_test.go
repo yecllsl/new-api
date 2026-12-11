@@ -144,10 +144,22 @@ func TestModelPriceHelper_Tiered8kPreConsume(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1500, p6.QuotaToPreConsume)
 
-	// 7. P1-6: ZZ_RETAIL_MARKUP takes precedence over ZZ_DEFAULT_RETAIL_MARKUP.
+	// 7. P1-6: Retail markup precedence:
+	// ZZ_RETAIL_MARKUP -> ZZ_DEFAULT_RETAIL_MARKUP -> GATEWAY_SYNC_UPSTREAM_MARKUP -> 1.1.
+	t.Setenv("GATEWAY_SYNC_UPSTREAM_MARKUP", "1.75")
 	t.Setenv("ZZ_DEFAULT_RETAIL_MARKUP", "1.5")
 	t.Setenv("ZZ_RETAIL_MARKUP", "1.25")
 	assert.InDelta(t, 1.25, getPreConsumeRetailMarkup(), 1e-9)
+	t.Setenv("ZZ_RETAIL_MARKUP", "0")
+	assert.InDelta(t, 1.5, getPreConsumeRetailMarkup(), 1e-9)
 	t.Setenv("ZZ_RETAIL_MARKUP", "")
 	assert.InDelta(t, 1.5, getPreConsumeRetailMarkup(), 1e-9)
+	t.Setenv("ZZ_DEFAULT_RETAIL_MARKUP", "-1")
+	assert.InDelta(t, 1.75, getPreConsumeRetailMarkup(), 1e-9)
+	t.Setenv("ZZ_DEFAULT_RETAIL_MARKUP", "")
+	assert.InDelta(t, 1.75, getPreConsumeRetailMarkup(), 1e-9)
+	t.Setenv("GATEWAY_SYNC_UPSTREAM_MARKUP", "not-a-number")
+	assert.InDelta(t, 1.1, getPreConsumeRetailMarkup(), 1e-9)
+	t.Setenv("GATEWAY_SYNC_UPSTREAM_MARKUP", "")
+	assert.InDelta(t, 1.1, getPreConsumeRetailMarkup(), 1e-9)
 }

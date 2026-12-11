@@ -104,15 +104,38 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 .zz-workbench-primary-btn {
-  background: linear-gradient(to right, var(--zz-gold), var(--zz-gold-deep));
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #bc8a35),
+    var(--zz-gold-deep, #a06f28)
+  );
   color: #ffffff;
   border: none;
 }
 
 .dark .zz-workbench-primary-btn {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #cda047),
+    var(--zz-gold-deep, #e0b863)
+  );
   color: #0a0a0a;
 }
 
 .zz-workbench-primary-btn:hover:not(:disabled) {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #bc8a35),
+    var(--zz-gold-deep, #a06f28)
+  );
+  filter: brightness(0.95);
+}
+
+.dark .zz-workbench-primary-btn:hover:not(:disabled) {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #cda047),
+    var(--zz-gold-deep, #e0b863)
+  );
   filter: brightness(0.95);
 }

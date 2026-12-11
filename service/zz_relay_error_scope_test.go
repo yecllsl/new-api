@@ -41,6 +41,7 @@ func TestDecideRelayRetryAndShouldDisableChannel_SelectionScopeCodes(t *testing.
 		"selection_scope_tier_unavailable",
 		"selection_scope_unavailable",
 		"quality_route_unavailable",
+		"clipped_by_quality_gate",
 	}
 
 	for _, code := range scopeCodes {
@@ -187,4 +188,33 @@ func TestRelayErrorHandler_Anthropic422AndZZScopeErrorCodeHeader(t *testing.T) {
 	assert.False(t, IsSelectionScopeError(apiErr3))
 	assert.Equal(t, "retry", DecideRelayRetry(c, apiErr3, 3).Action)
 	assert.True(t, ShouldDisableChannel(apiErr3))
+
+	// 4. clipped_by_quality_gate in body and X-ZZ-Scope-Error-Code header must be exempted
+	respClippedBody := &http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"clipped_by_quality_gate","message":"all candidates clipped by quality gate","code":"clipped_by_quality_gate"}}`)),
+	}
+	apiErr4 := RelayErrorHandler(context.Background(), respClippedBody, false)
+	require.NotNil(t, apiErr4)
+	assert.True(t, IsSelectionScopeError(apiErr4))
+	assert.Equal(t, "clipped_by_quality_gate", string(apiErr4.GetErrorCode()))
+	assert.Equal(t, "stop", DecideRelayRetry(c, apiErr4, 3).Action)
+	assert.False(t, ShouldDisableChannel(apiErr4))
+
+	h5 := http.Header{}
+	h5.Set("X-ZZ-Scope-Error-Code", "clipped_by_quality_gate")
+	respClippedHeader := &http.Response{
+		StatusCode: http.StatusUnprocessableEntity,
+		Header:     h5,
+		Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"invalid_request_error","message":"clipped by quality gate"}}`)),
+	}
+	apiErr5 := RelayErrorHandler(context.Background(), respClippedHeader, false)
+	require.NotNil(t, apiErr5)
+	assert.True(t, IsSelectionScopeError(apiErr5))
+	assert.Equal(t, "clipped_by_quality_gate", string(apiErr5.GetErrorCode()))
+	assert.Equal(t, "clipped_by_quality_gate", apiErr5.ToClaudeError().Type)
+	assert.Equal(t, "clipped_by_quality_gate", apiErr5.ToOpenAIError().Type)
+	assert.Equal(t, "stop", DecideRelayRetry(c, apiErr5, 3).Action)
+	assert.False(t, ShouldDisableChannel(apiErr5))
 }

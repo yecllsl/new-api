@@ -159,6 +159,32 @@ func TestBillingWaitTimeoutClamping(t *testing.T) {
 	assert.Equal(t, 1000*time.Millisecond, GetDisconnectGraceTimeout())
 }
 
+func TestGetDefaultRetailMarkup_ThreeTierPrecedenceAndFallback(t *testing.T) {
+	// 1. All three set: ZZ_RETAIL_MARKUP wins
+	t.Setenv("ZZ_RETAIL_MARKUP", "1.25")
+	t.Setenv("ZZ_DEFAULT_RETAIL_MARKUP", "1.5")
+	t.Setenv("GATEWAY_SYNC_UPSTREAM_MARKUP", "1.75")
+	assert.InDelta(t, 1.25, GetDefaultRetailMarkup(), 1e-9)
+
+	// 2. ZZ_RETAIL_MARKUP empty or invalid -> falls through to ZZ_DEFAULT_RETAIL_MARKUP
+	t.Setenv("ZZ_RETAIL_MARKUP", "0")
+	assert.InDelta(t, 1.5, GetDefaultRetailMarkup(), 1e-9)
+	t.Setenv("ZZ_RETAIL_MARKUP", "")
+	assert.InDelta(t, 1.5, GetDefaultRetailMarkup(), 1e-9)
+
+	// 3. ZZ_DEFAULT_RETAIL_MARKUP empty or invalid -> falls through to GATEWAY_SYNC_UPSTREAM_MARKUP
+	t.Setenv("ZZ_DEFAULT_RETAIL_MARKUP", "-2.0")
+	assert.InDelta(t, 1.75, GetDefaultRetailMarkup(), 1e-9)
+	t.Setenv("ZZ_DEFAULT_RETAIL_MARKUP", "")
+	assert.InDelta(t, 1.75, GetDefaultRetailMarkup(), 1e-9)
+
+	// 4. All three unset or invalid -> falls back to 1.1
+	t.Setenv("GATEWAY_SYNC_UPSTREAM_MARKUP", "NaN")
+	assert.InDelta(t, 1.1, GetDefaultRetailMarkup(), 1e-9)
+	t.Setenv("GATEWAY_SYNC_UPSTREAM_MARKUP", "")
+	assert.InDelta(t, 1.1, GetDefaultRetailMarkup(), 1e-9)
+}
+
 func TestPostTextConsumeQuota_1RFullSettledAndStreamingIgnoresHeaders(t *testing.T) {
 	db, _, rdb := setup1RTestDBAndRedis(t)
 	user := &model.User{Username: "u1", Quota: 100000, Status: common.UserStatusEnabled}

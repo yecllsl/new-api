@@ -178,9 +178,10 @@ func GetDisconnectGraceTimeout() time.Duration {
 }
 
 // GetDefaultRetailMarkup returns the default retail markup (reading
-// ZZ_RETAIL_MARKUP first, then ZZ_DEFAULT_RETAIL_MARKUP, falling back to 1.1).
+// ZZ_RETAIL_MARKUP first, then ZZ_DEFAULT_RETAIL_MARKUP, then
+// GATEWAY_SYNC_UPSTREAM_MARKUP, falling back to 1.1).
 func GetDefaultRetailMarkup() float64 {
-	for _, key := range []string{"ZZ_RETAIL_MARKUP", "ZZ_DEFAULT_RETAIL_MARKUP"} {
+	for _, key := range []string{"ZZ_RETAIL_MARKUP", "ZZ_DEFAULT_RETAIL_MARKUP", "GATEWAY_SYNC_UPSTREAM_MARKUP"} {
 		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
 			if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
 				return parsed

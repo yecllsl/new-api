@@ -140,12 +140,14 @@ func getPreConsumeP75Baseline() float64 {
 }
 
 func getPreConsumeRetailMarkup() float64 {
-	if raw := strings.TrimSpace(os.Getenv("ZZ_RETAIL_MARKUP")); raw != "" {
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
-			return parsed
+	for _, key := range []string{"ZZ_RETAIL_MARKUP", "ZZ_DEFAULT_RETAIL_MARKUP", "GATEWAY_SYNC_UPSTREAM_MARKUP"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
+				return parsed
+			}
 		}
 	}
-	return parsePositiveFloatEnv("ZZ_DEFAULT_RETAIL_MARKUP", defaultPreConsumeMarkup)
+	return defaultPreConsumeMarkup
 }
 
 func computeTiered8kPreConsumeQuota(

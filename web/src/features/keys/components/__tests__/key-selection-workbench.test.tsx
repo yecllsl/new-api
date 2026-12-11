@@ -289,13 +289,32 @@ describe('Key Selection Workbench', () => {
     setupWorkbenchMocks({ capabilities: null })
     await renderWorkbenchDrawer({ lng: 'en' })
 
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
-    )
+    const submitBtn = screen.getByRole('button', { name: 'Save changes' })
+    await waitFor(() => expect(submitBtn).toBeEnabled())
     expect(
       screen.queryByTestId('key-selection-workbench')
     ).not.toBeInTheDocument()
     expect(screen.getByText('Group')).toBeInTheDocument()
+    expect(submitBtn).not.toHaveClass('zz-workbench-primary-btn')
+    expect(submitBtn.closest('.zz-workbench')).toBeNull()
+  })
+
+  test('scopes SheetFooter primary submit button inside .zz-workbench when workbench is enabled', async () => {
+    setupWorkbenchMocks()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const submitBtn = screen.getByRole('button', {
+      name: zh.translation['Create API Key'],
+    })
+    const sheetContent = submitBtn.closest('[data-slot="sheet-content"]')
+    const sheetFooter = submitBtn.closest('[data-slot="sheet-footer"]')
+
+    expect(sheetContent).not.toBeNull()
+    expect(sheetFooter).not.toBeNull()
+    expect(sheetContent).toHaveClass('zz-workbench')
+    expect(submitBtn).toHaveClass('zz-workbench-primary-btn')
+    expect(submitBtn.closest('.zz-workbench')).toBe(sheetContent)
   })
 
   test('renders 4 top entry cards, dynamic strategies, and never exposes route-priciest or static 1x badges', async () => {
@@ -564,7 +583,7 @@ describe('Key Selection Workbench', () => {
         quality_gate: true,
       },
     }
-    const { updatedPayloads } = setupWorkbenchMocks({
+    const { previewCalls, updatedPayloads } = setupWorkbenchMocks({
       tokenDetail: existingKey,
       previewHandler: () => PREVIEW_UNAVAILABLE_CLIPPED,
     })
@@ -575,6 +594,19 @@ describe('Key Selection Workbench', () => {
     expect(banner).toBeVisible()
     const saveBtn = screen.getByRole('button', { name: '保存更改' })
     expect(saveBtn).toBeEnabled()
+    expect(saveBtn).toHaveClass('zz-workbench-primary-btn')
+    expect(saveBtn.closest('.zz-workbench')).toBe(
+      saveBtn.closest('[data-slot="sheet-content"]')
+    )
+    expect(previewCalls).toHaveLength(1)
+    expect(previewCalls[0]).toMatchObject({
+      group: 'route-cost',
+      modality: 'llm',
+      family: 'gpt',
+      display_tier: 'gpt-fullblood',
+      max_rate: 0.1,
+      quality_gate: true,
+    })
 
     await user.click(saveBtn)
     await waitFor(() => expect(updatedPayloads).toHaveLength(1))

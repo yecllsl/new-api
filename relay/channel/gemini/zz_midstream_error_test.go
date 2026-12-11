@@ -141,4 +141,60 @@ func TestGeminiStreamHandler_ErrorFrameAndAbruptEOFStreamStatus(t *testing.T) {
 		assert.NotContains(t, got, `"finish_reason":"stop"`)
 		assert.NotContains(t, got, "data: [DONE]")
 	})
+
+	t.Run("gemini_responses_stream_handler_midstream_error_with_clean_eof_skips_response_completed", func(t *testing.T) {
+		body := strings.Join([]string{
+			`data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}`,
+			`data: {"error":{"code":500,"message":"internal error","status":"INTERNAL"}}`,
+			``,
+		}, "\n")
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := newGeminiResponsesRelayInfo(true)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		}
+
+		usage, apiErr := GeminiResponsesStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.NotNil(t, info.StreamStatus)
+		assert.True(t, info.StreamStatus.ResponseFailed())
+		assert.Equal(t, relaycommon.StreamEndReasonEOF, info.StreamStatus.EndReason)
+
+		got := recorder.Body.String()
+		assert.Contains(t, got, `"delta":"partial"`)
+		assert.Contains(t, got, `event: response.failed`)
+		assert.NotContains(t, got, `event: response.completed`)
+	})
+
+	t.Run("gemini_responses_stream_handler_abrupt_eof_without_finish_reason_skips_response_completed", func(t *testing.T) {
+		body := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"partial\"}]}}]}\n\n"
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := newGeminiResponsesRelayInfo(true)
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		}
+
+		usage, apiErr := GeminiResponsesStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.NotNil(t, info.StreamStatus)
+		snap := info.StreamStatus.OutcomeSnapshot()
+		assert.True(t, snap.ExpectsTerminal)
+		assert.Equal(t, relaycommon.StreamEndReasonEOF, snap.EndReason)
+		assert.Equal(t, relaycommon.ResponseOutcomeUnknown, snap.Response)
+
+		got := recorder.Body.String()
+		assert.Contains(t, got, `"delta":"partial"`)
+		assert.Contains(t, got, `event: response.failed`)
+		assert.NotContains(t, got, `event: response.completed`)
+	})
 }

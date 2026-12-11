@@ -24,6 +24,7 @@ var selectionScopeErrorCodes = map[string]struct{}{
 	"selection_scope_tier_unavailable": {},
 	"selection_scope_unavailable":      {},
 	"quality_route_unavailable":        {},
+	"clipped_by_quality_gate":          {},
 }
 
 func isSelectionScopeErrorCode(code string) bool {
@@ -34,7 +35,7 @@ func isSelectionScopeErrorCode(code string) bool {
 	return ok
 }
 
-// IsSelectionScopeError reports whether err carries one of the 5 structured
+// IsSelectionScopeError reports whether err carries one of the 6 structured
 // selection-scope / quality-gate rejection codes. Generic HTTP 422 errors or
 // free-form error messages never match.
 func IsSelectionScopeError(err *types.NewAPIError) bool {
