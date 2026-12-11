@@ -322,6 +322,12 @@ func TestRelayOnlyPluginMatchesAdvancedCustomChannel(t *testing.T) {
 			if tc.sent != nil {
 				tc.sent(t, wantRequest)
 			}
+			assert.NotEmpty(t, wantRequest.Header.Get("X-Litellm-Call-Id"))
+			assert.NotEmpty(t, gotRequest.Header.Get("X-Litellm-Call-Id"))
+			wantRequest.Header = wantRequest.Header.Clone()
+			gotRequest.Header = gotRequest.Header.Clone()
+			wantRequest.Header.Del("X-Litellm-Call-Id")
+			gotRequest.Header.Del("X-Litellm-Call-Id")
 			assert.Equal(t, wantRequest, gotRequest)
 			assert.Equal(t, normalizedReply(want.body), normalizedReply(got.body))
 			assert.Equal(t, want.header.Get("Content-Type"), got.header.Get("Content-Type"))
