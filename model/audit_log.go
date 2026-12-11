@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/QuantumNous/new-api/common"
@@ -128,7 +129,7 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 		// encoding while retaining AuditOther in the domain and API models.
 		row = &struct {
 			AuditLog     `gorm:"embedded"`
-			EncodedOther string `gorm:"column:other;type:json"`
+			EncodedOther string `gorm:"column:other"`
 		}{AuditLog: entry, EncodedOther: string(encoded)}
 	}
 	if err := LOG_DB.Table("audit_logs").Create(row).Error; err != nil {
@@ -136,15 +137,51 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 	}
 }
 
+var (
+	chAuditNativeJSONOnce      sync.Once
+	chAuditNativeJSONSupported bool
+)
+
+func clickHouseAuditLogNativeJSONSupported(db *gorm.DB) bool {
+	if db == nil {
+		return false
+	}
+	chAuditNativeJSONOnce.Do(func() {
+		var cnt int64
+		if err := db.Raw("SELECT count() FROM system.settings WHERE name = 'output_format_native_write_json_as_string'").Scan(&cnt).Error; err == nil && cnt > 0 {
+			chAuditNativeJSONSupported = true
+		}
+	})
+	return chAuditNativeJSONSupported
+}
+
+func clickHouseAuditLogCreateTableSQL(supportsNativeJSON bool) string {
+	otherType := "String DEFAULT ''"
+	if supportsNativeJSON {
+		otherType = "JSON"
+	}
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS audit_logs (
+		id Int64 DEFAULT 0, event_id String, user_id Int64, username String, actor_role Int32,
+		created_at Int64, category String, action String, token_ref String,
+		auth_method String, ip String, user_agent String, method String, route String,
+		status Int32, success UInt8, request_id String, content String, other %s
+	) ENGINE = MergeTree()
+	PARTITION BY toYYYYMM(toDateTime(created_at))
+	ORDER BY (created_at, event_id)`, otherType)
+}
+
 func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*AuditLog, int64, error) {
 	query := LOG_DB.Model(&AuditLog{})
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// Decode native JSON through database/sql as text for AuditOther.Scan.
-		// Preserve numeric metadata instead of returning quoted Int64 values.
-		query = query.WithContext(clickhouse.Context(query.Statement.Context, clickhouse.WithSettings(clickhouse.Settings{
-			"output_format_native_write_json_as_string": 1,
-			"output_format_json_quote_64bit_integers":   0,
-		})))
+		settings := clickhouse.Settings{
+			"output_format_json_quote_64bit_integers": 0,
+		}
+		if clickHouseAuditLogNativeJSONSupported(LOG_DB) {
+			// Decode native JSON through database/sql as text for AuditOther.Scan.
+			// Preserve numeric metadata instead of returning quoted Int64 values.
+			settings["output_format_native_write_json_as_string"] = 1
+		}
+		query = query.WithContext(clickhouse.Context(query.Statement.Context, clickhouse.WithSettings(settings)))
 	}
 	if viewerRole < common.RoleRootUser {
 		query = query.Where("actor_role IN ?", []int{common.RoleCommonUser, common.RoleAdminUser})
@@ -252,14 +289,7 @@ func MigrateAuditLogs() error {
 	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		return LOG_DB.AutoMigrate(&AuditLog{})
 	}
-	return LOG_DB.Exec(`CREATE TABLE IF NOT EXISTS audit_logs (
-		id Int64 DEFAULT 0, event_id String, user_id Int64, username String, actor_role Int32,
-		created_at Int64, category String, action String, token_ref String,
-		auth_method String, ip String, user_agent String, method String, route String,
-		status Int32, success UInt8, request_id String, content String, other JSON
-	) ENGINE = MergeTree()
-	PARTITION BY toYYYYMM(toDateTime(created_at))
-	ORDER BY (created_at, event_id)`).Error
+	return LOG_DB.Exec(clickHouseAuditLogCreateTableSQL(clickHouseAuditLogNativeJSONSupported(LOG_DB))).Error
 }
 
 func ValidAuditCategory(category string) bool {
