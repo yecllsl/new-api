@@ -102,6 +102,55 @@ func createLog(log *Log) error {
 	return LOG_DB.Create(log).Error
 }
 
+// UpdatePendingConsumeLogByRequestID updates a single type=2 pending_evidence
+// consume log row in-place once late 1R-Full evidence arrives (zero type=3 rows).
+func UpdatePendingConsumeLogByRequestID(requestID string, quota int, other *LogOther) error {
+	if LOG_DB == nil || requestID == "" {
+		return nil
+	}
+	updates := map[string]any{
+		"quota": quota,
+	}
+	if other != nil {
+		updates["other"] = other.JSONString()
+	}
+	return LOG_DB.Model(&Log{}).
+		Where("request_id = ? AND type = ?", requestID, LogTypeConsume).
+		Updates(updates).Error
+}
+
+// MergeAndUpdatePendingConsumeLogByRequestID preserves existing public/admin
+// fields in a pending_evidence type=2 log row while updating settlement fields.
+func MergeAndUpdatePendingConsumeLogByRequestID(requestID string, quota int, publicFields map[string]any) error {
+	if LOG_DB == nil || requestID == "" {
+		return nil
+	}
+	var existing Log
+	if err := LOG_DB.Where("request_id = ? AND type = ?", requestID, LogTypeConsume).First(&existing).Error; err != nil {
+		return err
+	}
+	rawOther := make(map[string]any)
+	if strings.TrimSpace(existing.Other) != "" {
+		_ = common.Unmarshal([]byte(existing.Other), &rawOther)
+	}
+	for k, v := range publicFields {
+		if !isReservedLogOtherKey(k) {
+			rawOther[k] = v
+		}
+	}
+	delete(rawOther, "api_base")
+	encoded, err := common.Marshal(rawOther)
+	if err != nil {
+		return err
+	}
+	return LOG_DB.Model(&Log{}).
+		Where("request_id = ? AND type = ?", requestID, LogTypeConsume).
+		Updates(map[string]any{
+			"quota": quota,
+			"other": string(encoded),
+		}).Error
+}
+
 func clickHouseLogOrder(prefix string) string {
 	return prefix + "created_at desc, " + prefix + "request_id desc"
 }

@@ -40,6 +40,10 @@ func jsonScanBytes(value any) []byte {
 	}
 }
 
+func InitCol() {
+	initCol()
+}
+
 func initCol() {
 	// init common column names
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {

@@ -384,6 +384,7 @@ func InitResources() error {
 	if err != nil {
 		return err
 	}
+	service.StartPendingBillingCompensator()
 
 	perfmetrics.Init()
 

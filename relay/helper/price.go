@@ -1,8 +1,12 @@
 package helper
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -24,6 +29,139 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+const (
+	// PreConsumeOutputCapTokens caps output token estimation for 1R-Full tiered
+	// pre-consume (8k cap per DIV-03).
+	PreConsumeOutputCapTokens  = 8192
+	defaultPreConsumeP75Rate   = 1.0
+	defaultPreConsumeMarkup    = 1.1
+)
+
+type zzSelectionScopePreConsume struct {
+	Mode    string   `json:"mode"`
+	MaxRate *float64 `json:"max_rate"`
+}
+
+func parseZZSelectionScopePreConsume(raw string) (maxRate float64, hasMaxRate bool, isDirect bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false, false
+	}
+	var parsed zzSelectionScopePreConsume
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return 0, false, false
+	}
+	if strings.EqualFold(strings.TrimSpace(parsed.Mode), "direct") {
+		return 0, false, true
+	}
+	if parsed.MaxRate != nil && !math.IsNaN(*parsed.MaxRate) && !math.IsInf(*parsed.MaxRate, 0) && *parsed.MaxRate > 0 {
+		return *parsed.MaxRate, true, false
+	}
+	return 0, false, false
+}
+
+func is1RFullTextPreConsumeEligible(info *relaycommon.RelayInfo) bool {
+	if info == nil || info.IsGeminiBatchEmbedding {
+		return false
+	}
+	switch info.RelayMode {
+	case relayconstant.RelayModeEmbeddings,
+		relayconstant.RelayModeImagesGenerations,
+		relayconstant.RelayModeImagesEdits,
+		relayconstant.RelayModeAudioSpeech,
+		relayconstant.RelayModeAudioTranscription,
+		relayconstant.RelayModeAudioTranslation,
+		relayconstant.RelayModeVideoFetchByID,
+		relayconstant.RelayModeVideoSubmit,
+		relayconstant.RelayModeRerank,
+		relayconstant.RelayModeRealtime,
+		relayconstant.RelayModeAlphaSearch,
+		relayconstant.RelayModeToolsSearch,
+		relayconstant.RelayModeToolsFetch,
+		relayconstant.RelayModeModerations:
+		return false
+	}
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAIImage,
+		types.RelayFormatOpenAIAudio,
+		types.RelayFormatOpenAIRealtime,
+		types.RelayFormatEmbedding,
+		types.RelayFormatRerank,
+		types.RelayFormatOpenAIAlphaSearch:
+		return false
+	case types.RelayFormatOpenAI,
+		types.RelayFormatOpenAIResponses,
+		types.RelayFormatOpenAIResponsesCompaction,
+		types.RelayFormatClaude,
+		types.RelayFormatGemini:
+		return true
+	}
+	switch info.RelayMode {
+	case relayconstant.RelayModeChatCompletions,
+		relayconstant.RelayModeCompletions,
+		relayconstant.RelayModeResponses,
+		relayconstant.RelayModeResponsesCompact,
+		relayconstant.RelayModeGemini:
+		return true
+	}
+	return false
+}
+
+func parsePositiveFloatEnv(envKey string, fallback float64) float64 {
+	if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+func getPreConsumeP75Baseline() float64 {
+	return parsePositiveFloatEnv("ZZ_PRECONSUME_P75_RATE", defaultPreConsumeP75Rate)
+}
+
+func getPreConsumeRetailMarkup() float64 {
+	return parsePositiveFloatEnv("ZZ_DEFAULT_RETAIL_MARKUP", defaultPreConsumeMarkup)
+}
+
+func computeTiered8kPreConsumeQuota(
+	c *gin.Context,
+	info *relaycommon.RelayInfo,
+	preConsumedPromptTokens float64,
+	meta *types.TokenCountMeta,
+	modelRatio float64,
+	completionRatio float64,
+	groupRatio float64,
+) (int, bool, error) {
+	if !is1RFullTextPreConsumeEligible(info) {
+		return 0, false, nil
+	}
+	scopeMode, selectionScope := info.EffectiveZZScopeHeaders(c)
+	if scopeMode == "" && !strings.EqualFold(strings.TrimSpace(os.Getenv("ZZ_PRECONSUME_8K_ENABLED")), "true") {
+		return 0, false, nil
+	}
+	maxRate, hasMaxRate, isDirect := parseZZSelectionScopePreConsume(selectionScope)
+	if isDirect {
+		return 0, false, nil
+	}
+	outCap := PreConsumeOutputCapTokens
+	if meta != nil && meta.MaxTokens > 0 && meta.MaxTokens < outCap {
+		outCap = meta.MaxTokens
+	}
+	effectiveRate := getPreConsumeP75Baseline() * getPreConsumeRetailMarkup()
+	if strings.EqualFold(scopeMode, "scoped") && hasMaxRate {
+		effectiveRate = maxRate
+	} else if groupRatio > 0 && groupRatio != 1.0 {
+		effectiveRate = getPreConsumeP75Baseline() * getPreConsumeRetailMarkup() * groupRatio
+	}
+	totalTokens := preConsumedPromptTokens + float64(outCap)*completionRatio
+	quota, err := common.QuotaFromFloatStrict(totalTokens * modelRatio * effectiveRate)
+	if err != nil {
+		return 0, true, err
+	}
+	return quota, true, nil
+}
 
 func modelPriceNotConfiguredError(c *gin.Context, modelName string, userId int) error {
 	key := i18n.MsgRelayModelPriceNotConfigured
@@ -119,11 +257,18 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		audioRatio = ratio_setting.GetAudioRatio(billingModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(billingModelName)
 		ratio := modelRatio * groupRatioInfo.GroupRatio
-		quota, err := common.QuotaFromFloatStrict(preConsumedTokens * ratio)
-		if err != nil {
-			return hosttypes.PriceData{}, err
+		if tieredQuota, used8k, err := computeTiered8kPreConsumeQuota(c, info, preConsumedTokens, meta, modelRatio, completionRatio, groupRatioInfo.GroupRatio); used8k {
+			if err != nil {
+				return hosttypes.PriceData{}, err
+			}
+			preConsumedQuota = tieredQuota
+		} else {
+			quota, err := common.QuotaFromFloatStrict(preConsumedTokens * ratio)
+			if err != nil {
+				return hosttypes.PriceData{}, err
+			}
+			preConsumedQuota = quota
 		}
-		preConsumedQuota = quota
 		if _, image := info.Request.(*dto.ImageRequest); image {
 			info.ImageQuotaBeforeGroup = preConsumedTokens * modelRatio
 		}

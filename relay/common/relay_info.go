@@ -157,6 +157,8 @@ type RelayInfo struct {
 	// Authoritative Nginx-injected scope headers captured on ingress.
 	ZZScopeMode      string
 	ZZSelectionScope string
+	// Passive upstream correlation headers (non-stream diagnostic only).
+	UpstreamBilling *UpstreamBillingInfo
 	// SubscriptionAmountTotal / SubscriptionAmountUsedAfterPreConsume are used to compute remaining in logs.
 	SubscriptionAmountTotal               int64
 	SubscriptionAmountUsedAfterPreConsume int64

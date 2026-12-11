@@ -660,6 +660,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
 		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
+	if info != nil && info.ChannelMeta != nil && info.ChannelSetting.UpstreamCostBilling {
+		info.UpstreamBilling = common.ParseLitellmBillingHeaders(resp.Header, info.IsStream)
+	}
 
 	// The transport closes req.Body once it has written it. Closing it here
 	// would abort a body still being written after an early response and
