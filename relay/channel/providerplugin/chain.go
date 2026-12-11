@@ -162,6 +162,7 @@ func (a *Adaptor) sendStep(c *gin.Context, info *relaycommon.RelayInfo, step jsp
 	if err = channel.ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	channel.ApplyZZInternalHeaders(c, info, req.Header)
 	if err = a.sign(c.Request.Context(), info, req.Method, req.URL, req.Header); err != nil {
 		return nil, fmt.Errorf("sign request failed: %w", err)
 	}

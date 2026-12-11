@@ -131,3 +131,36 @@ func TestDoApiRequest_GeneratesAuthoritativeCallIDWhenRequestIdEmpty(t *testing.
 	assert.Equal(t, ctx.GetString(common2.RequestIdKey), callID)
 	assert.Equal(t, info.RequestId, callID)
 }
+
+func TestApplyZZInternalHeaders_StripsXRoutingStrategyFromPassthroughAndOverrides(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var gotHeaders http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+	ctx.Request.Header.Set("X-Routing-Strategy", "client-spoofed-strategy")
+	ctx.Set(common2.RequestIdKey, "req-strip-routing-strategy")
+
+	info := relaycommon.GenRelayInfoOpenAI(ctx, nil)
+	info.ChannelMeta = &relaycommon.ChannelMeta{
+		HeadersOverride: map[string]any{
+			"*":                  "",
+			"x-routing-strategy": "override-spoofed-strategy",
+		},
+	}
+
+	adaptor := &stubHeaderAdaptor{targetURL: upstream.URL}
+	resp, err := DoApiRequest(adaptor, ctx, info, io.NopCloser(strings.NewReader(`{}`)))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+
+	assert.Empty(t, gotHeaders.Get("X-Routing-Strategy"))
+	assert.Equal(t, "req-strip-routing-strategy", gotHeaders.Get("x-litellm-call-id"))
+}

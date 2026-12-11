@@ -103,6 +103,7 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	"x-litellm-call-id":    {},
 	"x-zz-scope-mode":      {},
 	"x-zz-selection-scope": {},
+	"x-routing-strategy":   {},
 }
 
 var headerPassthroughRegexCache sync.Map // map[string]*regexp.Regexp
@@ -384,6 +385,7 @@ func ApplyZZInternalHeaders(c *gin.Context, info *common.RelayInfo, header http.
 	deleteHeaderCaseInsensitive(header, "X-ZZ-Scope-Mode")
 	deleteHeaderCaseInsensitive(header, "X-ZZ-Selection-Scope")
 	deleteHeaderCaseInsensitive(header, "X-Litellm-Call-Id")
+	deleteHeaderCaseInsensitive(header, "X-Routing-Strategy")
 
 	var scopeMode, selectionScope string
 	if info != nil {

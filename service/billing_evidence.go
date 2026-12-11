@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/go-redis/redis/v8"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
 )
 
 const (
@@ -67,15 +69,29 @@ var (
 	}
 )
 
+type inMemorySettledClaim struct {
+	claimVal  string
+	expiresAt time.Time
+}
+
 var (
 	billingEvidenceClientMu     sync.Mutex
 	billingEvidenceCustomClient *redis.Client
 	billingEvidenceCustomURL    string
 	billingEvidenceTestOverride bool
 	billingEvidenceTestClient   *redis.Client
-	inMemorySettledClaims       sync.Map // map[reqID]string -> "event_id:attempt_id"
+	inMemorySettledMu           sync.Mutex
+	inMemorySettledClaims       = make(map[string]inMemorySettledClaim)
+	inMemorySettledLastSweep    time.Time
 	compensatorStartOnce        sync.Once
 )
+
+const releaseBillingIdempotencyLua = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0
+`
 
 // SetBillingEvidenceRedisClientForTest overrides the Redis client used for 1R-Full
 // billing evidence operations and returns a restore callback.
@@ -161,12 +177,14 @@ func GetDisconnectGraceTimeout() time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-// GetDefaultRetailMarkup returns the default retail markup (1.1 unless overridden
-// by positive ZZ_DEFAULT_RETAIL_MARKUP).
+// GetDefaultRetailMarkup returns the default retail markup (reading
+// ZZ_RETAIL_MARKUP first, then ZZ_DEFAULT_RETAIL_MARKUP, falling back to 1.1).
 func GetDefaultRetailMarkup() float64 {
-	if raw := strings.TrimSpace(os.Getenv("ZZ_DEFAULT_RETAIL_MARKUP")); raw != "" {
-		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed > 0 {
-			return parsed
+	for _, key := range []string{"ZZ_RETAIL_MARKUP", "ZZ_DEFAULT_RETAIL_MARKUP"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
+				return parsed
+			}
 		}
 	}
 	return DefaultRetailMarkup
@@ -239,7 +257,7 @@ func containsForbiddenJSONKey(val any, forbiddenLower string) bool {
 
 func decodeStrictString(raw json.RawMessage, field string) (string, error) {
 	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	if err := common.Unmarshal(raw, &s); err != nil {
 		return "", fmt.Errorf("%s must be a string", field)
 	}
 	trimmed := strings.TrimSpace(s)
@@ -252,7 +270,7 @@ func decodeStrictString(raw json.RawMessage, field string) (string, error) {
 // ValidateBillingEvidence enforces the strict 13-field versioned evidence contract.
 func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvidence, error) {
 	var rawFields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rawFields); err != nil {
+	if err := common.Unmarshal(raw, &rawFields); err != nil {
 		return nil, fmt.Errorf("invalid billing evidence json: %w", err)
 	}
 	if rawFields == nil {
@@ -268,7 +286,7 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	}
 
 	var genericTree any
-	if err := json.Unmarshal(raw, &genericTree); err != nil {
+	if err := common.Unmarshal(raw, &genericTree); err != nil {
 		return nil, fmt.Errorf("invalid billing evidence structure: %w", err)
 	}
 	if containsForbiddenJSONKey(genericTree, "api_base") {
@@ -332,7 +350,7 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	}
 
 	var costFinalized bool
-	if err := json.Unmarshal(rawFields["cost_finalized"], &costFinalized); err != nil {
+	if err := common.Unmarshal(rawFields["cost_finalized"], &costFinalized); err != nil {
 		return nil, errors.New("cost_finalized must be boolean")
 	}
 
@@ -353,7 +371,7 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	}
 
 	var usageMap map[string]any
-	if err := json.Unmarshal(rawFields["usage"], &usageMap); err != nil || usageMap == nil {
+	if err := common.Unmarshal(rawFields["usage"], &usageMap); err != nil || usageMap == nil {
 		return nil, errors.New("usage must be a JSON object")
 	}
 
@@ -401,7 +419,7 @@ func WaitForBillingEvidence(rdb *redis.Client, reqID string, timeout time.Durati
 		if vErr != nil {
 			return nil, vErr, true
 		}
-		if ev.CostFinalized {
+		if ev.CostFinalized || ev.Status == "partial" {
 			return ev, nil, true
 		}
 		lastNonFinal = ev
@@ -441,6 +459,18 @@ func WaitForBillingEvidence(rdb *redis.Client, reqID string, timeout time.Durati
 	}
 }
 
+func cleanupExpiredInMemoryClaimsLocked(now time.Time) {
+	if now.Sub(inMemorySettledLastSweep) < time.Minute && len(inMemorySettledClaims) < 64 {
+		return
+	}
+	for k, v := range inMemorySettledClaims {
+		if !v.expiresAt.After(now) {
+			delete(inMemorySettledClaims, k)
+		}
+	}
+	inMemorySettledLastSweep = now
+}
+
 // ClaimBillingSettlementIdempotency enforces idempotency per (reqID, eventID, attemptID)
 // so duplicate callbacks or compensator ticks never double-charge.
 func ClaimBillingSettlementIdempotency(rdb *redis.Client, reqID, eventID, attemptID string) (bool, error) {
@@ -455,27 +485,80 @@ func ClaimBillingSettlementIdempotency(rdb *redis.Client, reqID, eventID, attemp
 			return !ok, nil
 		}
 	}
-	if _, loaded := inMemorySettledClaims.LoadOrStore(reqID, claimVal); loaded {
-		return true, nil
+	now := time.Now()
+	inMemorySettledMu.Lock()
+	defer inMemorySettledMu.Unlock()
+	cleanupExpiredInMemoryClaimsLocked(now)
+	if existing, ok := inMemorySettledClaims[reqID]; ok {
+		if existing.expiresAt.After(now) {
+			return true, nil
+		}
+		delete(inMemorySettledClaims, reqID)
+	}
+	inMemorySettledClaims[reqID] = inMemorySettledClaim{
+		claimVal:  claimVal,
+		expiresAt: now.Add(BillingPendingTTL),
 	}
 	return false, nil
 }
 
-// PendingBillingMeta stores minimal request-level context in Redis for the
-// narrow pending_evidence compensator (never scans SQL/CH tables).
+// ReleaseBillingSettlementIdempotency releases a claimed idempotency lock only
+// when its stored value matches eventID:attemptID (CAS), so transient DB errors
+// allow the compensator to retry without leaving an orphaned permanent lock.
+func ReleaseBillingSettlementIdempotency(rdb *redis.Client, reqID, eventID, attemptID string) {
+	if strings.TrimSpace(reqID) == "" {
+		return
+	}
+	claimVal := eventID + ":" + attemptID
+	if rdb != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := rdb.Eval(ctx, releaseBillingIdempotencyLua, []string{BillingSettledKeyPrefix + reqID}, claimVal).Err()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			common.SysError(fmt.Sprintf("release billing idempotency key failed for request_id=%s: %v", reqID, err))
+		}
+	}
+	inMemorySettledMu.Lock()
+	if existing, ok := inMemorySettledClaims[reqID]; ok && existing.claimVal == claimVal {
+		delete(inMemorySettledClaims, reqID)
+	}
+	inMemorySettledMu.Unlock()
+}
+
+// PendingBillingMeta stores minimal non-secret request-level context in Redis
+// for the narrow pending_evidence compensator (never stores plaintext TokenKey
+// and never scans SQL/CH tables).
+// FallbackFloorQuota persists the conservative locally computed delivery cost
+// (clamped to [0, PreConsumedQuota]) so 2h pending expiry settles safely instead
+// of confiscating PreConsumedQuota. Legacy Redis entries lacking this field
+// unmarshal as 0, safely refunding PreConsumedQuota on expiry.
 type PendingBillingMeta struct {
-	RequestID        string  `json:"request_id"`
-	UserID           int     `json:"user_id"`
-	TokenID          int     `json:"token_id"`
-	TokenKey         string  `json:"token_key"`
-	ChannelID        int     `json:"channel_id"`
-	ModelName        string  `json:"model_name"`
-	PreConsumedQuota int     `json:"pre_consumed_quota"`
-	Markup           float64 `json:"markup"`
-	IsPlayground     bool    `json:"is_playground"`
-	BillingSource    string  `json:"billing_source"`
-	SubscriptionID   int     `json:"subscription_id"`
-	CreatedAtUnix    int64   `json:"created_at_unix"`
+	RequestID          string  `json:"request_id"`
+	UserID             int     `json:"user_id"`
+	TokenID            int     `json:"token_id"`
+	Username           string  `json:"username,omitempty"`
+	Group              string  `json:"group,omitempty"`
+	ChannelID          int     `json:"channel_id"`
+	ModelName          string  `json:"model_name"`
+	PreConsumedQuota   int     `json:"pre_consumed_quota"`
+	FallbackFloorQuota int     `json:"fallback_floor_quota,omitempty"`
+	QuotaSettled       bool    `json:"quota_settled,omitempty"`
+	SettledQuota       int     `json:"settled_quota,omitempty"`
+	Markup             float64 `json:"markup"`
+	IsPlayground       bool    `json:"is_playground"`
+	BillingSource      string  `json:"billing_source"`
+	SubscriptionID     int     `json:"subscription_id"`
+	CreatedAtUnix      int64   `json:"created_at_unix"`
+}
+
+func clampFallbackFloorQuota(fallbackFloorQuota, preConsumedQuota int) int {
+	if fallbackFloorQuota <= 0 || preConsumedQuota <= 0 {
+		return 0
+	}
+	if fallbackFloorQuota > preConsumedQuota {
+		return preConsumedQuota
+	}
+	return fallbackFloorQuota
 }
 
 func EnqueuePendingBillingEvidence(rdb *redis.Client, meta PendingBillingMeta) error {
@@ -485,7 +568,7 @@ func EnqueuePendingBillingEvidence(rdb *redis.Client, meta PendingBillingMeta) e
 	if meta.CreatedAtUnix == 0 {
 		meta.CreatedAtUnix = time.Now().Unix()
 	}
-	encoded, err := json.Marshal(meta)
+	encoded, err := common.Marshal(meta)
 	if err != nil {
 		return err
 	}
@@ -496,6 +579,17 @@ func EnqueuePendingBillingEvidence(rdb *redis.Client, meta PendingBillingMeta) e
 	pipe.Set(ctx, BillingPendingMetaPrefix+meta.RequestID, string(encoded), BillingPendingTTL)
 	_, err = pipe.Exec(ctx)
 	return err
+}
+
+func updatePendingBillingMeta(ctx context.Context, rdb *redis.Client, meta PendingBillingMeta) error {
+	if rdb == nil || strings.TrimSpace(meta.RequestID) == "" {
+		return nil
+	}
+	encoded, err := common.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	return rdb.Set(ctx, BillingPendingMetaPrefix+meta.RequestID, string(encoded), BillingPendingTTL).Err()
 }
 
 func removePendingBillingEntry(ctx context.Context, rdb *redis.Client, reqID string) {
@@ -528,11 +622,11 @@ func applyPendingQuotaDelta(meta PendingBillingMeta, actualQuota int) error {
 		}
 		if !meta.IsPlayground && meta.TokenID > 0 {
 			if delta > 0 {
-				if err := model.DecreaseTokenQuota(meta.TokenID, meta.TokenKey, delta); err != nil {
+				if err := model.DecreaseTokenQuotaById(meta.TokenID, delta); err != nil {
 					return err
 				}
 			} else {
-				if err := model.IncreaseTokenQuota(meta.TokenID, meta.TokenKey, -delta); err != nil {
+				if err := model.IncreaseTokenQuotaById(meta.TokenID, -delta); err != nil {
 					return err
 				}
 			}
@@ -543,8 +637,102 @@ func applyPendingQuotaDelta(meta PendingBillingMeta, actualQuota int) error {
 		if meta.ChannelID > 0 {
 			model.UpdateChannelUsedQuota(meta.ChannelID, delta)
 		}
+		if common.DataExportEnabled {
+			username := meta.Username
+			if username == "" && meta.UserID > 0 {
+				username, _ = model.GetUsernameById(meta.UserID, false)
+			}
+			createdAt := meta.CreatedAtUnix
+			if createdAt <= 0 {
+				createdAt = common.GetTimestamp()
+			}
+			model.AdjustQuotaDataDelta(model.QuotaDataLogParams{
+				UserID:    meta.UserID,
+				Username:  username,
+				ModelName: meta.ModelName,
+				Quota:     delta,
+				CreatedAt: createdAt,
+				UseGroup:  meta.Group,
+				TokenID:   meta.TokenID,
+				ChannelID: meta.ChannelID,
+				NodeName:  common.NodeName,
+			})
+		}
 	}
 	return nil
+}
+
+func updatePendingConsumeLog(reqID string, quota int, fields map[string]any) error {
+	err := model.MergeAndUpdatePendingConsumeLogByRequestID(reqID, quota, fields)
+	if err != nil && !common.LogConsumeEnabled && errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	return err
+}
+
+func settlePendingEntry(
+	ctx context.Context,
+	rdb *redis.Client,
+	reqID string,
+	meta PendingBillingMeta,
+	eventID string,
+	attemptID string,
+	targetQuota int,
+	fields map[string]any,
+	logPrefix string,
+) bool {
+	quotaToRecord := targetQuota
+	if !meta.QuotaSettled {
+		alreadySettled, idempErr := ClaimBillingSettlementIdempotency(rdb, reqID, eventID, attemptID)
+		if idempErr != nil {
+			common.SysError(fmt.Sprintf("%s idempotency check failed for request_id=%s: %v", logPrefix, reqID, idempErr))
+			return false
+		}
+		if alreadySettled {
+			removePendingBillingEntry(ctx, rdb, reqID)
+			return false
+		}
+		if err := applyPendingQuotaDelta(meta, targetQuota); err != nil {
+			ReleaseBillingSettlementIdempotency(rdb, reqID, eventID, attemptID)
+			common.SysError(fmt.Sprintf("%s quota delta failed for request_id=%s: %v", logPrefix, reqID, err))
+			return false
+		}
+		meta.QuotaSettled = true
+		meta.SettledQuota = targetQuota
+		if err := updatePendingBillingMeta(ctx, rdb, meta); err != nil {
+			common.SysError(fmt.Sprintf("%s failed to persist quota_settled state for request_id=%s: %v", logPrefix, reqID, err))
+		}
+	} else {
+		quotaToRecord = meta.SettledQuota
+	}
+
+	if err := updatePendingConsumeLog(reqID, quotaToRecord, fields); err != nil {
+		common.SysError(fmt.Sprintf("%s log update failed for request_id=%s: %v", logPrefix, reqID, err))
+		return false
+	}
+	removePendingBillingEntry(ctx, rdb, reqID)
+	return true
+}
+
+func settleExpiredPendingBilling(ctx context.Context, rdb *redis.Client, reqID string, meta PendingBillingMeta, ev *BillingEvidence) bool {
+	// Legacy Redis records created before FallbackFloorQuota existed unmarshal as 0,
+	// safely refunding PreConsumedQuota on expiry rather than permanently confiscating it.
+	fallbackQuota := clampFallbackFloorQuota(meta.FallbackFloorQuota, meta.PreConsumedQuota)
+	fields := map[string]any{
+		"billing_contract_version": BillingEvidenceSchemaVersion,
+		"billing_price_source":     "local_fallback",
+		"billing_status":           "expired_fallback_settled",
+		"fallback_floor_quota":     fallbackQuota,
+	}
+	if ev != nil {
+		fields["final_model_id"] = ev.FinalModelID
+		fields["attempt_id"] = ev.AttemptID
+	}
+	ok := settlePendingEntry(ctx, rdb, reqID, meta, "expired_fallback", "expiry", fallbackQuota, fields, "pending_evidence expiry")
+	if ok {
+		common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (refunded=%d)", reqID, fallbackQuota, meta.PreConsumedQuota-fallbackQuota))
+	}
+	return ok
 }
 
 // ProcessPendingBillingEvidenceOnce drains only the narrow Redis pending set
@@ -575,18 +763,20 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 			continue
 		}
 		var meta PendingBillingMeta
-		if err := json.Unmarshal([]byte(metaRaw), &meta); err != nil {
+		if err := common.Unmarshal([]byte(metaRaw), &meta); err != nil {
 			common.SysError(fmt.Sprintf("corrupt pending_evidence meta for request_id=%s: %v", reqID, err))
 			removePendingBillingEntry(ctx, rdb, reqID)
 			continue
 		}
 
+		isExpired := meta.CreatedAtUnix > 0 && time.Since(time.Unix(meta.CreatedAtUnix, 0)) > BillingPendingMaxAge
+
 		evRaw, evErr := rdb.Get(ctx, BillingEvidenceKeyPrefix+reqID).Result()
 		if evErr != nil {
-			if errors.Is(evErr, redis.Nil) && meta.CreatedAtUnix > 0 &&
-				time.Since(time.Unix(meta.CreatedAtUnix, 0)) > BillingPendingMaxAge {
-				common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s", reqID))
-				removePendingBillingEntry(ctx, rdb, reqID)
+			if errors.Is(evErr, redis.Nil) && (isExpired || meta.QuotaSettled) {
+				if settleExpiredPendingBilling(ctx, rdb, reqID, meta, nil) {
+					processed++
+				}
 			}
 			continue
 		}
@@ -594,39 +784,55 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 		ev, valErr := ValidateBillingEvidence([]byte(evRaw), reqID)
 		if valErr != nil {
 			common.SysError(fmt.Sprintf("pending_evidence anomaly schema for request_id=%s: %v", reqID, valErr))
-			_ = model.MergeAndUpdatePendingConsumeLogByRequestID(reqID, meta.PreConsumedQuota, map[string]any{
+			if err := updatePendingConsumeLog(reqID, meta.PreConsumedQuota, map[string]any{
 				"billing_contract_version": BillingEvidenceSchemaVersion,
 				"billing_price_source":     "unknown",
 				"billing_status":           "anomaly_blocked",
-			})
+			}); err != nil {
+				common.SysError(fmt.Sprintf("pending_evidence anomaly schema log update failed for request_id=%s: %v", reqID, err))
+				continue
+			}
 			removePendingBillingEntry(ctx, rdb, reqID)
 			processed++
 			continue
 		}
-		if !ev.CostFinalized {
+		if ev.Status == "partial" {
+			partialQuota := clampFallbackFloorQuota(meta.FallbackFloorQuota, meta.PreConsumedQuota)
+			fields := map[string]any{
+				"billing_contract_version": BillingEvidenceSchemaVersion,
+				"billing_price_source":     "local_fallback",
+				"billing_status":           "disconnect_partial",
+				"final_model_id":           ev.FinalModelID,
+				"attempt_id":               ev.AttemptID,
+				"fallback_floor_quota":     partialQuota,
+			}
+			if settlePendingEntry(ctx, rdb, reqID, meta, ev.EventID, ev.AttemptID, partialQuota, fields, "pending_evidence partial") {
+				processed++
+			}
 			continue
 		}
-		if ev.PriceSource == "unknown" || (ev.CostDecimal.IsZero() && (ev.Status == "succeeded" || ev.UsageHasPositiveTokens())) {
-			common.SysError(fmt.Sprintf("pending_evidence anomaly cost/source for request_id=%s price_source=%s cost=%s", reqID, ev.PriceSource, ev.CostAmount))
-			_ = model.MergeAndUpdatePendingConsumeLogByRequestID(reqID, meta.PreConsumedQuota, map[string]any{
+		if !ev.CostFinalized {
+			if isExpired {
+				if settleExpiredPendingBilling(ctx, rdb, reqID, meta, ev) {
+					processed++
+				}
+			}
+			continue
+		}
+		if ev.Status != "succeeded" || ev.PriceSource == "unknown" || (ev.CostDecimal.IsZero() && (ev.Status == "succeeded" || ev.UsageHasPositiveTokens() || meta.FallbackFloorQuota > 0)) {
+			common.SysError(fmt.Sprintf("pending_evidence anomaly cost/source/status for request_id=%s price_source=%s cost=%s status=%s", reqID, ev.PriceSource, ev.CostAmount, ev.Status))
+			if err := updatePendingConsumeLog(reqID, meta.PreConsumedQuota, map[string]any{
 				"billing_contract_version": BillingEvidenceSchemaVersion,
 				"billing_price_source":     ev.PriceSource,
 				"billing_status":           "anomaly_blocked",
 				"final_model_id":           ev.FinalModelID,
 				"attempt_id":               ev.AttemptID,
-			})
+			}); err != nil {
+				common.SysError(fmt.Sprintf("pending_evidence anomaly cost log update failed for request_id=%s: %v", reqID, err))
+				continue
+			}
 			removePendingBillingEntry(ctx, rdb, reqID)
 			processed++
-			continue
-		}
-
-		alreadySettled, idempErr := ClaimBillingSettlementIdempotency(rdb, reqID, ev.EventID, ev.AttemptID)
-		if idempErr != nil {
-			common.SysError(fmt.Sprintf("pending_evidence idempotency check failed for request_id=%s: %v", reqID, idempErr))
-			continue
-		}
-		if alreadySettled {
-			removePendingBillingEntry(ctx, rdb, reqID)
 			continue
 		}
 
@@ -640,12 +846,7 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 			actualQuota = 1
 		}
 
-		if err := applyPendingQuotaDelta(meta, actualQuota); err != nil {
-			common.SysError(fmt.Sprintf("pending_evidence quota delta failed for request_id=%s: %v", reqID, err))
-			continue
-		}
-
-		_ = model.MergeAndUpdatePendingConsumeLogByRequestID(reqID, actualQuota, map[string]any{
+		fields := map[string]any{
 			"billing_contract_version": BillingEvidenceSchemaVersion,
 			"billing_price_source":     ev.PriceSource,
 			"billing_status":           "settled",
@@ -653,9 +854,10 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 			"attempt_id":               ev.AttemptID,
 			"upstream_cost_usd":        ev.CostDecimal.StringFixed(8),
 			"upstream_markup":          markup,
-		})
-		removePendingBillingEntry(ctx, rdb, reqID)
-		processed++
+		}
+		if settlePendingEntry(ctx, rdb, reqID, meta, ev.EventID, ev.AttemptID, actualQuota, fields, "pending_evidence") {
+			processed++
+		}
 	}
 	return processed
 }

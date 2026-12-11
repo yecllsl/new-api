@@ -383,7 +383,7 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && key != "" {
 		gopool.Go(func() {
 			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合，
 			// 绝不创建只有配额字段的残缺哈希。
@@ -397,6 +397,38 @@ func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
 		return nil
 	}
 	return increaseTokenQuota(tokenId, quota)
+}
+
+func resolveTokenKeyById(tokenId int) (string, error) {
+	if tokenId <= 0 {
+		return "", nil
+	}
+	var token Token
+	err := DB.Select("id", commonKeyCol).Where("id = ?", tokenId).Take(&token).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	return token.Key, nil
+}
+
+// IncreaseTokenQuotaById adjusts token quota using tokenId, looking up the token
+// key from the primary DB only when Redis cache synchronization is enabled.
+func IncreaseTokenQuotaById(tokenId int, quota int) error {
+	if quota < 0 {
+		return errors.New("quota cannot be negative")
+	}
+	var key string
+	if common.RedisEnabled {
+		var err error
+		key, err = resolveTokenKeyById(tokenId)
+		if err != nil {
+			return err
+		}
+	}
+	return IncreaseTokenQuota(tokenId, key, quota)
 }
 
 func increaseTokenQuota(id int, quota int) (err error) {
@@ -414,7 +446,7 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 	if quota < 0 {
 		return errors.New("quota cannot be negative")
 	}
-	if common.RedisEnabled {
+	if common.RedisEnabled && key != "" {
 		gopool.Go(func() {
 			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(-quota)); err != nil {
 				common.SysLog(common.LogText("failed to decrease token quota: %s", err.Error()))
@@ -426,6 +458,23 @@ func DecreaseTokenQuota(id int, key string, quota int) (err error) {
 		return nil
 	}
 	return decreaseTokenQuota(id, quota)
+}
+
+// DecreaseTokenQuotaById adjusts token quota using tokenId, looking up the token
+// key from the primary DB only when Redis cache synchronization is enabled.
+func DecreaseTokenQuotaById(tokenId int, quota int) error {
+	if quota < 0 {
+		return errors.New("quota cannot be negative")
+	}
+	var key string
+	if common.RedisEnabled {
+		var err error
+		key, err = resolveTokenKeyById(tokenId)
+		if err != nil {
+			return err
+		}
+	}
+	return DecreaseTokenQuota(tokenId, key, quota)
 }
 
 func decreaseTokenQuota(id int, quota int) (err error) {

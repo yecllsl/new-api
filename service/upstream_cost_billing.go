@@ -24,12 +24,13 @@ type UpstreamCostBillingResult struct {
 	Markup              float64
 	ContractVersion     string
 	PriceSource         string
-	BillingStatus       string // settled | pending_evidence | disconnect_partial | anomaly_blocked
+	BillingStatus       string // settled | pending_evidence | disconnect_partial | anomaly_blocked | upstream_error_refunded
 	FinalModelID        string
 	AttemptID           string
 	HasCost             bool
 	AlreadySettled      bool
 	NonWhitelistExclude bool
+	PendingMeta         *PendingBillingMeta
 }
 
 // Is1RFullTextBillingWhitelist returns true strictly for Phase 1 text_quota.go
@@ -92,12 +93,65 @@ func Is1RFullTextBillingWhitelist(relayInfo *relaycommon.RelayInfo) bool {
 	return false
 }
 
-func isClientDisconnectedForBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) bool {
-	if ctx != nil && ctx.Request != nil && ctx.Request.Context().Err() != nil {
+// isNormalStreamTermination reports whether StreamStatus recorded an explicit
+// clean protocol completion so post-completion client context cancellation or
+// stale attempt-1 failure evidence never misclassifies the request.
+func isNormalStreamTermination(snapshot relaycommon.StreamOutcome) bool {
+	if snapshot.Response == relaycommon.ResponseOutcomeFailed {
+		return false
+	}
+	if snapshot.EndReason == relaycommon.StreamEndReasonDone {
 		return true
 	}
-	if relayInfo != nil && relayInfo.StreamStatus != nil &&
-		relayInfo.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+	return (snapshot.Response == relaycommon.ResponseOutcomeCompleted ||
+		snapshot.Response == relaycommon.ResponseOutcomeIncomplete) &&
+		snapshot.EndReason == relaycommon.StreamEndReasonEOF &&
+		!snapshot.HasErrors
+}
+
+// isUpstreamStreamFailure reports whether a streaming request ended in an
+// upstream protocol/transport failure rather than normal completion or
+// downstream caller disconnect.
+func isUpstreamStreamFailure(snapshot relaycommon.StreamOutcome) bool {
+	if snapshot.Response == relaycommon.ResponseOutcomeFailed {
+		return true
+	}
+	if snapshot.EndReason == relaycommon.StreamEndReasonClientGone ||
+		snapshot.EndReason == relaycommon.StreamEndReasonPingFail ||
+		snapshot.Response == relaycommon.ResponseOutcomeCancelled {
+		return false
+	}
+	switch snapshot.EndReason {
+	case relaycommon.StreamEndReasonTimeout,
+		relaycommon.StreamEndReasonScannerErr,
+		relaycommon.StreamEndReasonPanic:
+		return true
+	case relaycommon.StreamEndReasonEOF:
+		return snapshot.ExpectsTerminal && snapshot.Response == relaycommon.ResponseOutcomeUnknown
+	default:
+		return false
+	}
+}
+
+func isRelayUpstreamStreamFailure(relayInfo *relaycommon.RelayInfo) bool {
+	if relayInfo == nil || relayInfo.StreamStatus == nil {
+		return false
+	}
+	return isUpstreamStreamFailure(relayInfo.StreamStatus.OutcomeSnapshot())
+}
+
+func isClientDisconnectedForBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) bool {
+	if relayInfo != nil && relayInfo.StreamStatus != nil {
+		snapshot := relayInfo.StreamStatus.OutcomeSnapshot()
+		if isNormalStreamTermination(snapshot) {
+			return false
+		}
+		if snapshot.EndReason == relaycommon.StreamEndReasonClientGone ||
+			snapshot.EndReason == relaycommon.StreamEndReasonPingFail {
+			return true
+		}
+	}
+	if ctx != nil && ctx.Request != nil && ctx.Request.Context().Err() != nil {
 		return true
 	}
 	return false
@@ -180,6 +234,21 @@ func Settle1RFullUpstreamCost(
 		reqID = strings.TrimSpace(ctx.GetString(common.RequestIdKey))
 	}
 
+	// Priority 1: 0ms short-circuit refund on authoritative StreamStatus upstream failure
+	// (runs BEFORE WaitForBillingEvidence and BEFORE isClientDisconnectedForBilling).
+	if isRelayUpstreamStreamFailure(relayInfo) {
+		logger.LogInfo(ctx, fmt.Sprintf("1R-Full billing upstream_error_refunded (0ms short-circuit): request_id=%s stream=%s", reqID, relayInfo.StreamStatus.Summary()))
+		return &UpstreamCostBillingResult{
+			Quota:           0,
+			Markup:          markup,
+			ContractVersion: BillingEvidenceSchemaVersion,
+			PriceSource:     "unknown",
+			BillingStatus:   "upstream_error_refunded",
+		}
+	}
+
+	streamNormal := relayInfo.StreamStatus != nil && isNormalStreamTermination(relayInfo.StreamStatus.OutcomeSnapshot())
+
 	disconnected := isClientDisconnectedForBilling(ctx, relayInfo)
 	timeout := GetBillingWaitTimeout()
 	if disconnected {
@@ -198,15 +267,38 @@ func Settle1RFullUpstreamCost(
 		return buildAnomalyBlockedResult(relayInfo, fallbackFloorQuota, markup, "", "unknown", "", "")
 	}
 
-	// Case A / Case D2: finalized evidence arrived
-	if ev != nil && ev.CostFinalized && !timedOut {
+	// P1-4: partial evidence is terminal non-final; settle at disconnect_partial
+	// without spinning or blocking 2h in pending_evidence.
+	if ev != nil && ev.Status == "partial" && !disconnected {
+		heldQuota := heldPreConsumedQuota(relayInfo)
+		partialQuota := clampFallbackFloorQuota(fallbackFloorQuota, heldQuota)
+		logger.LogError(ctx, fmt.Sprintf("1R-Full billing partial evidence settled at disconnect_partial: request_id=%s partial_quota=%d", reqID, partialQuota))
+		return &UpstreamCostBillingResult{
+			Quota:           partialQuota,
+			Markup:          markup,
+			ContractVersion: BillingEvidenceSchemaVersion,
+			PriceSource:     "local_fallback",
+			BillingStatus:   "disconnect_partial",
+			FinalModelID:    ev.FinalModelID,
+			AttemptID:       ev.AttemptID,
+		}
+	}
+
+	// Case A / Case D2: finalized evidence arrived.
+	// Exempt genuine caller early-disconnect with zero cost from Case D2 anomaly_blocked
+	// so it falls through to Case C (disconnect_partial) instead of confiscating held pre-consume.
+	if ev != nil && ev.CostFinalized && !timedOut && !(disconnected && ev.CostDecimal.IsZero() && !relayInfo.PriceData.FreeModel) {
+		if ev.Status != "succeeded" {
+			logger.LogError(ctx, fmt.Sprintf("1R-Full billing anomaly_blocked (status=%s): request_id=%s final_model_id=%s attempt_id=%s", ev.Status, reqID, ev.FinalModelID, ev.AttemptID))
+			return buildAnomalyBlockedResult(relayInfo, fallbackFloorQuota, markup, ev.SchemaVersion, ev.PriceSource, ev.FinalModelID, ev.AttemptID)
+		}
 		if ev.PriceSource == "unknown" {
 			logger.LogError(ctx, fmt.Sprintf("1R-Full billing anomaly_blocked (unknown price_source): request_id=%s final_model_id=%s attempt_id=%s", reqID, ev.FinalModelID, ev.AttemptID))
 			return buildAnomalyBlockedResult(relayInfo, fallbackFloorQuota, markup, ev.SchemaVersion, ev.PriceSource, ev.FinalModelID, ev.AttemptID)
 		}
 
 		hasUsage := ev.UsageHasPositiveTokens() || (billingUsage != nil && (billingUsage.PromptTokens+billingUsage.CompletionTokens) > 0)
-		if ev.CostDecimal.IsZero() && !relayInfo.PriceData.FreeModel && (ev.Status == "succeeded" || hasUsage) {
+		if ev.CostDecimal.IsZero() && !relayInfo.PriceData.FreeModel && (ev.Status == "succeeded" || hasUsage || streamNormal) {
 			logger.LogError(ctx, fmt.Sprintf("1R-Full billing anomaly_blocked (anomalous zero cost): request_id=%s final_model_id=%s attempt_id=%s", reqID, ev.FinalModelID, ev.AttemptID))
 			return buildAnomalyBlockedResult(relayInfo, fallbackFloorQuota, markup, ev.SchemaVersion, ev.PriceSource, ev.FinalModelID, ev.AttemptID)
 		}
@@ -237,14 +329,18 @@ func Settle1RFullUpstreamCost(
 		}
 	}
 
-	// Case C: client disconnected after <= 1s grace without finalized evidence -> disconnect_partial floor
+	// Case C: client disconnected after <= 1s grace without finalized positive-cost evidence -> disconnect_partial floor
 	if disconnected {
 		floorQuota := fallbackFloorQuota
 		if floorQuota <= 0 {
-			if held := heldPreConsumedQuota(relayInfo); held > 0 {
-				floorQuota = held
+			if ev != nil && ev.CostFinalized && ev.CostDecimal.IsZero() {
+				floorQuota = 0
 			} else if billingUsage != nil && (billingUsage.PromptTokens+billingUsage.CompletionTokens) > 0 {
-				floorQuota = 1
+				if held := heldPreConsumedQuota(relayInfo); held > 0 {
+					floorQuota = held
+				} else {
+					floorQuota = 1
+				}
 			}
 		}
 		logger.LogError(ctx, fmt.Sprintf("1R-Full billing disconnect_partial: request_id=%s floor_quota=%d", reqID, floorQuota))
@@ -263,22 +359,13 @@ func Settle1RFullUpstreamCost(
 	}
 
 	// Case B: timeout or cost_finalized=false -> pending_evidence (NEVER fall back to model ratio!)
+	// PendingMeta is returned so PostTextConsumeQuota enqueues it AFTER RecordConsumeLog writes the row.
 	heldQuota := heldPreConsumedQuota(relayInfo)
-	logger.LogError(ctx, fmt.Sprintf("1R-Full billing pending_evidence: request_id=%s held_quota=%d", reqID, heldQuota))
-	if err := EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
-		RequestID:        reqID,
-		UserID:           relayInfo.UserId,
-		TokenID:          relayInfo.TokenId,
-		TokenKey:         relayInfo.TokenKey,
-		ChannelID:        relayInfo.ChannelId,
-		ModelName:        relayInfo.GetBillingModelName(),
-		PreConsumedQuota: heldQuota,
-		Markup:           markup,
-		IsPlayground:     relayInfo.IsPlayground,
-		BillingSource:    relayInfo.BillingSource,
-		SubscriptionID:   relayInfo.SubscriptionId,
-	}); err != nil {
-		logger.LogError(ctx, fmt.Sprintf("1R-Full enqueue pending_evidence failed: request_id=%s err=%v", reqID, err))
+	clampedFallback := clampFallbackFloorQuota(fallbackFloorQuota, heldQuota)
+	logger.LogError(ctx, fmt.Sprintf("1R-Full billing pending_evidence: request_id=%s held_quota=%d fallback_floor_quota=%d", reqID, heldQuota, clampedFallback))
+	var username string
+	if ctx != nil {
+		username = ctx.GetString("username")
 	}
 	res := &UpstreamCostBillingResult{
 		Quota:           heldQuota,
@@ -286,6 +373,22 @@ func Settle1RFullUpstreamCost(
 		ContractVersion: BillingEvidenceSchemaVersion,
 		PriceSource:     "unknown",
 		BillingStatus:   "pending_evidence",
+		PendingMeta: &PendingBillingMeta{
+			RequestID:          reqID,
+			UserID:             relayInfo.UserId,
+			TokenID:            relayInfo.TokenId,
+			Username:           username,
+			Group:              relayInfo.UsingGroup,
+			ChannelID:          relayInfo.ChannelId,
+			ModelName:          relayInfo.GetBillingModelName(),
+			PreConsumedQuota:   heldQuota,
+			FallbackFloorQuota: clampedFallback,
+			Markup:             markup,
+			IsPlayground:       relayInfo.IsPlayground,
+			BillingSource:      relayInfo.BillingSource,
+			SubscriptionID:     relayInfo.SubscriptionId,
+			CreatedAtUnix:      common.GetTimestamp(),
+		},
 	}
 	if ev != nil {
 		res.FinalModelID = ev.FinalModelID

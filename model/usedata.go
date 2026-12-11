@@ -105,6 +105,45 @@ func LogQuotaData(params QuotaDataLogParams) {
 	logQuotaDataCache(quotaData)
 }
 
+// AdjustQuotaDataDelta applies a quota delta to an existing hourly bucket in
+// CacheQuotaData (or the persisted quota_data table if already flushed) without
+// incrementing request count. Used by 1R-Full late compensation.
+func AdjustQuotaDataDelta(params QuotaDataLogParams) {
+	if params.Quota == 0 {
+		return
+	}
+	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
+	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
+		params.UserID,
+		params.Username,
+		params.ModelName,
+		createdAt,
+		params.UseGroup,
+		params.TokenID,
+		params.ChannelID,
+		params.NodeName,
+	)
+
+	CacheQuotaDataLock.Lock()
+	if cachedQuotaData, ok := CacheQuotaData[key]; ok {
+		cachedQuotaData.Quota += params.Quota
+		CacheQuotaDataLock.Unlock()
+		return
+	}
+	CacheQuotaDataLock.Unlock()
+
+	if DB == nil {
+		return
+	}
+	err := DB.Table("quota_data").
+		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
+			params.UserID, params.Username, params.ModelName, createdAt, params.UseGroup, params.TokenID, params.ChannelID, params.NodeName).
+		Update("quota", gorm.Expr("quota + ?", params.Quota)).Error
+	if err != nil {
+		common.SysLog(common.LogText("AdjustQuotaDataDelta error: %s", err))
+	}
+}
+
 func SaveQuotaDataCache() {
 	CacheQuotaDataLock.Lock()
 	defer CacheQuotaDataLock.Unlock()

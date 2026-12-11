@@ -120,6 +120,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
+	var upstreamErrorSeen bool
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 
@@ -131,6 +132,18 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 		if len(data) > 0 {
+			if errCode, errType, errStatus, isErr := extractOpenAIStreamError(data); isErr {
+				lastStreamData = ""
+				upstreamErrorSeen = true
+				info.StreamStatus.MarkFailed(errCode, errType, errStatus)
+				common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+				if err := forwardOpenAIStreamError(c, info, data); err != nil {
+					logger.LogError(c, common.LogText("error forwarding upstream stream error: %s", err.Error()))
+					sr.Error(err)
+				}
+				sr.Stop(nil)
+				return
+			}
 			if lastStreamData != "" {
 				secondLastStreamData = lastStreamData
 			}
@@ -145,6 +158,15 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	})
 
 	info.StreamStatus.RequireTerminal()
+
+	if upstreamErrorSeen {
+		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		usage.CompletionTokens += toolCount * 7
+		// Return (usage, nil) instead of a NewAPIError so controller.Relay does not
+		// trigger processChannelError/auto-ban on the shared LiteLLM channel; billing
+		// refunds 100% via StreamStatus (ResponseOutcomeFailed) in PostTextConsumeQuota.
+		return usage, nil
+	}
 
 	// 处理最后的响应
 	shouldSendLastResp := true

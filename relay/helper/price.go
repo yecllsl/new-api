@@ -1,7 +1,6 @@
 package helper
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -33,9 +33,9 @@ import (
 const (
 	// PreConsumeOutputCapTokens caps output token estimation for 1R-Full tiered
 	// pre-consume (8k cap per DIV-03).
-	PreConsumeOutputCapTokens  = 8192
-	defaultPreConsumeP75Rate   = 1.0
-	defaultPreConsumeMarkup    = 1.1
+	PreConsumeOutputCapTokens = 8192
+	defaultPreConsumeP75Rate  = 1.0
+	defaultPreConsumeMarkup   = 1.1
 )
 
 type zzSelectionScopePreConsume struct {
@@ -49,7 +49,7 @@ func parseZZSelectionScopePreConsume(raw string) (maxRate float64, hasMaxRate bo
 		return 0, false, false
 	}
 	var parsed zzSelectionScopePreConsume
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+	if err := common.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		return 0, false, false
 	}
 	if strings.EqualFold(strings.TrimSpace(parsed.Mode), "direct") {
@@ -90,6 +90,12 @@ func is1RFullTextPreConsumeEligible(info *relaycommon.RelayInfo) bool {
 		types.RelayFormatRerank,
 		types.RelayFormatOpenAIAlphaSearch:
 		return false
+	}
+	lowerPath := strings.ToLower(info.RequestURLPath)
+	if strings.Contains(lowerPath, "embedcontent") {
+		return false
+	}
+	switch info.RelayFormat {
 	case types.RelayFormatOpenAI,
 		types.RelayFormatOpenAIResponses,
 		types.RelayFormatOpenAIResponsesCompaction,
@@ -108,6 +114,18 @@ func is1RFullTextPreConsumeEligible(info *relaycommon.RelayInfo) bool {
 	return false
 }
 
+func isUpstreamCostBillingChannel(c *gin.Context, info *relaycommon.RelayInfo) bool {
+	if info != nil && info.ChannelMeta != nil {
+		return info.ChannelSetting.UpstreamCostBilling
+	}
+	if c != nil {
+		if setting, ok := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting); ok {
+			return setting.UpstreamCostBilling
+		}
+	}
+	return false
+}
+
 func parsePositiveFloatEnv(envKey string, fallback float64) float64 {
 	if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" {
 		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
@@ -122,6 +140,11 @@ func getPreConsumeP75Baseline() float64 {
 }
 
 func getPreConsumeRetailMarkup() float64 {
+	if raw := strings.TrimSpace(os.Getenv("ZZ_RETAIL_MARKUP")); raw != "" {
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed > 0 {
+			return parsed
+		}
+	}
 	return parsePositiveFloatEnv("ZZ_DEFAULT_RETAIL_MARKUP", defaultPreConsumeMarkup)
 }
 
@@ -134,7 +157,7 @@ func computeTiered8kPreConsumeQuota(
 	completionRatio float64,
 	groupRatio float64,
 ) (int, bool, error) {
-	if !is1RFullTextPreConsumeEligible(info) {
+	if !isUpstreamCostBillingChannel(c, info) || !is1RFullTextPreConsumeEligible(info) {
 		return 0, false, nil
 	}
 	scopeMode, selectionScope := info.EffectiveZZScopeHeaders(c)

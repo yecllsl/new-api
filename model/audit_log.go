@@ -138,7 +138,8 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 }
 
 var (
-	chAuditNativeJSONOnce      sync.Once
+	chAuditNativeJSONMu        sync.Mutex
+	chAuditNativeJSONProbed    bool
 	chAuditNativeJSONSupported bool
 )
 
@@ -146,12 +147,18 @@ func clickHouseAuditLogNativeJSONSupported(db *gorm.DB) bool {
 	if db == nil {
 		return false
 	}
-	chAuditNativeJSONOnce.Do(func() {
-		var cnt int64
-		if err := db.Raw("SELECT count() FROM system.settings WHERE name = 'output_format_native_write_json_as_string'").Scan(&cnt).Error; err == nil && cnt > 0 {
-			chAuditNativeJSONSupported = true
-		}
-	})
+	chAuditNativeJSONMu.Lock()
+	defer chAuditNativeJSONMu.Unlock()
+	if chAuditNativeJSONProbed {
+		return chAuditNativeJSONSupported
+	}
+	var cnt int64
+	if err := db.Raw("SELECT count() FROM system.settings WHERE name = 'output_format_native_write_json_as_string'").Scan(&cnt).Error; err != nil {
+		// Do not cache transient probe failures forever; allow future calls to retry.
+		return false
+	}
+	chAuditNativeJSONSupported = cnt > 0
+	chAuditNativeJSONProbed = true
 	return chAuditNativeJSONSupported
 }
 

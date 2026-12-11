@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -101,7 +100,7 @@ func makeValidEvidenceJSON(reqID string, overrides map[string]any) []byte {
 			payload[k] = v
 		}
 	}
-	b, _ := json.Marshal(payload)
+	b, _ := common.Marshal(payload)
 	return b
 }
 
@@ -238,7 +237,7 @@ func TestPostTextConsumeQuota_1RFullSettledAndStreamingIgnoresHeaders(t *testing
 	assert.NotContains(t, logs[0].Other, "api_base")
 
 	var other map[string]any
-	require.NoError(t, json.Unmarshal([]byte(logs[0].Other), &other))
+	require.NoError(t, common.Unmarshal([]byte(logs[0].Other), &other))
 	assert.Equal(t, "1", other["billing_contract_version"])
 	assert.Equal(t, "provider_reported", other["billing_price_source"])
 	assert.Equal(t, "settled", other["billing_status"])
@@ -305,7 +304,7 @@ func TestPostTextConsumeQuota_TimeoutEnqueuesPendingAndCompensatorSettles(t *tes
 	assert.Equal(t, model.LogTypeConsume, logs[0].Type)
 	assert.Equal(t, preConsume, logs[0].Quota)
 	var other map[string]any
-	require.NoError(t, json.Unmarshal([]byte(logs[0].Other), &other))
+	require.NoError(t, common.Unmarshal([]byte(logs[0].Other), &other))
 	assert.Equal(t, "pending_evidence", other["billing_status"])
 
 	// Now late evidence arrives (cost = 0.04 -> retail = 0.04 * 1.1 * 500000 = 22000)
@@ -330,7 +329,7 @@ func TestPostTextConsumeQuota_TimeoutEnqueuesPendingAndCompensatorSettles(t *tes
 	require.NoError(t, db.Find(&logsAfter).Error)
 	require.Len(t, logsAfter, 1) // Still single type=2 row, ZERO type=3 rows!
 	assert.Equal(t, 22000, logsAfter[0].Quota)
-	require.NoError(t, json.Unmarshal([]byte(logsAfter[0].Other), &other))
+	require.NoError(t, common.Unmarshal([]byte(logsAfter[0].Other), &other))
 	assert.Equal(t, "settled", other["billing_status"])
 	assert.Equal(t, "dep-late-02", other["final_model_id"])
 }
@@ -381,7 +380,7 @@ func TestPostTextConsumeQuota_ClientDisconnectPartialFloorAndAnomalyBlocked(t *t
 	var logDisc model.Log
 	require.NoError(t, db.Where("request_id = ?", "req-disc-1").First(&logDisc).Error)
 	var otherDisc map[string]any
-	require.NoError(t, json.Unmarshal([]byte(logDisc.Other), &otherDisc))
+	require.NoError(t, common.Unmarshal([]byte(logDisc.Other), &otherDisc))
 	assert.Equal(t, "disconnect_partial", otherDisc["billing_status"])
 	assert.Greater(t, logDisc.Quota, 0)
 
@@ -426,7 +425,7 @@ func TestPostTextConsumeQuota_ClientDisconnectPartialFloorAndAnomalyBlocked(t *t
 	var logAnom model.Log
 	require.NoError(t, db.Where("request_id = ?", reqID2).First(&logAnom).Error)
 	var otherAnom map[string]any
-	require.NoError(t, json.Unmarshal([]byte(logAnom.Other), &otherAnom))
+	require.NoError(t, common.Unmarshal([]byte(logAnom.Other), &otherAnom))
 	assert.Equal(t, "anomaly_blocked", otherAnom["billing_status"])
 	assert.Equal(t, 3000, logAnom.Quota) // Held pre-consumed quota, NOT free pass!
 }
@@ -539,7 +538,7 @@ func TestPostTextConsumeQuota_CacheWrite5m1h12hAndNonWhitelistExclusion(t *testi
 	require.NoError(t, db.Where("request_id = ?", reqID).First(&log1).Error)
 	assert.Equal(t, 5500, log1.Quota) // 0.01 * 1.1 * 500000 = 5500
 	var other1 map[string]any
-	require.NoError(t, json.Unmarshal([]byte(log1.Other), &other1))
+	require.NoError(t, common.Unmarshal([]byte(log1.Other), &other1))
 	assert.Equal(t, "settled", other1["billing_status"])
 	assert.Equal(t, float64(120), other1["cache_creation_tokens_5m"])
 	assert.Equal(t, float64(80), other1["cache_creation_tokens_1h"])
@@ -580,7 +579,290 @@ func TestPostTextConsumeQuota_CacheWrite5m1h12hAndNonWhitelistExclusion(t *testi
 	var log2 model.Log
 	require.NoError(t, db.Where("request_id = ?", reqEmbed).First(&log2).Error)
 	var other2 map[string]any
-	require.NoError(t, json.Unmarshal([]byte(log2.Other), &other2))
+	require.NoError(t, common.Unmarshal([]byte(log2.Other), &other2))
 	assert.Equal(t, "non_whitelist", other2["billing_status"])
 	assert.Equal(t, 100, log2.Quota) // native ratio: 1000 * 0.1 = 100
+}
+
+func TestGetBillingEvidenceRedisClient_ParsesEnvURLWithoutTestOverride(t *testing.T) {
+	mr, err := miniredis.Run()
+	require.NoError(t, err)
+	defer mr.Close()
+
+	billingEvidenceClientMu.Lock()
+	prevOverride := billingEvidenceTestOverride
+	prevTestClient := billingEvidenceTestClient
+	prevCustomClient := billingEvidenceCustomClient
+	prevCustomURL := billingEvidenceCustomURL
+	billingEvidenceTestOverride = false
+	billingEvidenceTestClient = nil
+	billingEvidenceCustomClient = nil
+	billingEvidenceCustomURL = ""
+	billingEvidenceClientMu.Unlock()
+
+	t.Cleanup(func() {
+		billingEvidenceClientMu.Lock()
+		if billingEvidenceCustomClient != nil {
+			_ = billingEvidenceCustomClient.Close()
+		}
+		billingEvidenceTestOverride = prevOverride
+		billingEvidenceTestClient = prevTestClient
+		billingEvidenceCustomClient = prevCustomClient
+		billingEvidenceCustomURL = prevCustomURL
+		billingEvidenceClientMu.Unlock()
+	})
+
+	t.Setenv("ZZ_BILLING_EVIDENCE_REDIS_URL", "redis://"+mr.Addr()+"/0")
+	client := GetBillingEvidenceRedisClient()
+	require.NotNil(t, client)
+	require.NoError(t, client.Set(context.Background(), "zz:url:probe", "ok", time.Minute).Err())
+	val, err := mr.Get("zz:url:probe")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", val)
+}
+
+func Test1RFullFixes_P011_P13_P14_P15_P17_P23(t *testing.T) {
+	db, _, rdb := setup1RTestDBAndRedis(t)
+
+	// P1-4a: WaitForBillingEvidence returns immediately on ev.Status == "partial" (<250ms despite 1500ms timeout),
+	// while still waiting on ev.Status == "failed" && !CostFinalized until attempt-2 "succeeded" arrives.
+	reqPartial := "req-wait-partial-1"
+	require.NoError(t, rdb.Set(context.Background(), BillingEvidenceKeyPrefix+reqPartial, string(makeValidEvidenceJSON(reqPartial, map[string]any{
+		"cost_amount":    "0.01",
+		"cost_finalized": false,
+		"status":         "partial",
+	})), 5*time.Minute).Err())
+	startWait := time.Now()
+	evP, errP, timedOutP := WaitForBillingEvidence(rdb, reqPartial, 1500*time.Millisecond)
+	require.NoError(t, errP)
+	assert.False(t, timedOutP)
+	require.NotNil(t, evP)
+	assert.Equal(t, "partial", evP.Status)
+	assert.Less(t, time.Since(startWait), 400*time.Millisecond)
+
+	reqRetry := "req-wait-attempt2-1"
+	require.NoError(t, rdb.Set(context.Background(), BillingEvidenceKeyPrefix+reqRetry, string(makeValidEvidenceJSON(reqRetry, map[string]any{
+		"attempt_id":     "att-1",
+		"cost_amount":    "0",
+		"cost_finalized": false,
+		"status":         "failed",
+	})), 5*time.Minute).Err())
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		_ = rdb.Set(context.Background(), BillingEvidenceKeyPrefix+reqRetry, string(makeValidEvidenceJSON(reqRetry, map[string]any{
+			"attempt_id":     "att-2",
+			"cost_amount":    "0.02",
+			"cost_finalized": true,
+			"status":         "succeeded",
+		})), 5*time.Minute).Err()
+		_ = rdb.Publish(context.Background(), BillingNotifyChannelPrefix+reqRetry, "1").Err()
+	}()
+	evR, errR, timedOutR := WaitForBillingEvidence(rdb, reqRetry, 1200*time.Millisecond)
+	require.NoError(t, errR)
+	assert.False(t, timedOutR)
+	require.NotNil(t, evR)
+	assert.Equal(t, "att-2", evR.AttemptID)
+	assert.Equal(t, "succeeded", evR.Status)
+
+	// P1-4b: Settle1RFullUpstreamCost settles non-disconnected "partial" at clampFallbackFloorQuota (never pending_evidence).
+	user := &model.User{Username: "u-fixes", AffCode: "aff-fixes", Quota: 100000, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-secret-never-redis", Name: "tok-fixes", RemainQuota: 100000, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+
+	cP, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cP.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	cP.Set(common.RequestIdKey, reqPartial)
+	riP := &relaycommon.RelayInfo{
+		RequestId:       reqPartial,
+		UserId:          user.Id,
+		TokenId:         token.Id,
+		TokenKey:        token.Key,
+		OriginModelName: "gpt-5",
+		UsingGroup:      "route-cost",
+		RelayFormat:     types.RelayFormatOpenAI,
+		RelayMode:       relayconstant.RelayModeChatCompletions,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId:      70,
+			ChannelSetting: dto.ChannelSettings{UpstreamCostBilling: true},
+		},
+	}
+	require.Nil(t, PreConsumeBilling(cP, 8000, riP))
+	resP := Settle1RFullUpstreamCost(cP, riP, &dto.Usage{PromptTokens: 100, CompletionTokens: 50}, 600)
+	require.NotNil(t, resP)
+	assert.Equal(t, "disconnect_partial", resP.BillingStatus)
+	assert.Equal(t, 600, resP.Quota)
+
+	// P1-4c: ProcessPendingBillingEvidenceOnce settles "partial" immediately (not expired!) without waiting 2h.
+	reqPendPartial := "req-pend-partial-now"
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqPendPartial,
+		Type:      model.LogTypeConsume,
+		ChannelId: 70,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		Other:     `{"billing_status":"pending_evidence"}`,
+	}).Error)
+	require.NoError(t, db.Model(user).Update("quota", 92000).Error)
+	require.NoError(t, db.Model(token).Update("remain_quota", 92000).Error)
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
+		RequestID:          reqPendPartial,
+		UserID:             user.Id,
+		TokenID:            token.Id,
+		Group:              "route-cost",
+		ChannelID:          70,
+		ModelName:          "gpt-5",
+		PreConsumedQuota:   8000,
+		FallbackFloorQuota: 1200,
+		Markup:             1.1,
+		CreatedAtUnix:      time.Now().Unix(), // NOT expired!
+	}))
+	// P1-5: Verify Redis pending meta does NOT contain token_key or plaintext secret key!
+	metaRaw, err := rdb.Get(context.Background(), BillingPendingMetaPrefix+reqPendPartial).Result()
+	require.NoError(t, err)
+	assert.NotContains(t, metaRaw, "token_key")
+	assert.NotContains(t, metaRaw, token.Key)
+
+	require.NoError(t, rdb.Set(context.Background(), BillingEvidenceKeyPrefix+reqPendPartial, string(makeValidEvidenceJSON(reqPendPartial, map[string]any{
+		"cost_amount":    "0.01",
+		"cost_finalized": false,
+		"status":         "partial",
+	})), 5*time.Minute).Err())
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(context.Background(), rdb))
+	var logPendPartial model.Log
+	require.NoError(t, db.Where("request_id = ?", reqPendPartial).First(&logPendPartial).Error)
+	assert.Equal(t, 1200, logPendPartial.Quota)
+	var otherPendPartial map[string]any
+	require.NoError(t, common.Unmarshal([]byte(logPendPartial.Other), &otherPendPartial))
+	assert.Equal(t, "disconnect_partial", otherPendPartial["billing_status"])
+
+	// P0-11 + P1-3 + P1-7: QuotaSettled prevents double refund when log row is missing on tick 1,
+	// and AdjustQuotaDataDelta updates hourly bucket delta cleanly.
+	prevDataExport := common.DataExportEnabled
+	common.DataExportEnabled = true
+	model.CacheQuotaDataLock.Lock()
+	prevQuotaCache := model.CacheQuotaData
+	model.CacheQuotaData = make(map[string]*model.QuotaData)
+	model.CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		common.DataExportEnabled = prevDataExport
+		model.CacheQuotaDataLock.Lock()
+		model.CacheQuotaData = prevQuotaCache
+		model.CacheQuotaDataLock.Unlock()
+	})
+
+	reqTwoTick := "req-p011-two-tick"
+	nowTs := time.Now().Unix()
+	require.NoError(t, db.Model(user).Updates(map[string]any{"quota": 92000, "used_quota": 8000}).Error)
+	require.NoError(t, db.Model(token).Update("remain_quota", 92000).Error)
+	model.LogQuotaData(model.QuotaDataLogParams{
+		UserID:    user.Id,
+		Username:  user.Username,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		CreatedAt: nowTs,
+		UseGroup:  "route-cost",
+		TokenID:   token.Id,
+		ChannelID: 70,
+		NodeName:  common.NodeName,
+	})
+
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
+		RequestID:        reqTwoTick,
+		UserID:           user.Id,
+		TokenID:          token.Id,
+		Username:         user.Username,
+		Group:            "route-cost",
+		ChannelID:        70,
+		ModelName:        "gpt-5",
+		PreConsumedQuota: 8000,
+		Markup:           1.1,
+		CreatedAtUnix:    nowTs,
+	}))
+	// Finalized cost = 0.005 * 1.1 * 500000 = 2750 (refund delta = -5250)
+	require.NoError(t, rdb.Set(context.Background(), BillingEvidenceKeyPrefix+reqTwoTick, string(makeValidEvidenceJSON(reqTwoTick, map[string]any{
+		"event_id":       "evt-two-tick",
+		"attempt_id":     "att-1",
+		"cost_amount":    "0.005",
+		"cost_finalized": true,
+		"status":         "succeeded",
+	})), 5*time.Minute).Err())
+
+	// Tick 1: log row not yet written -> quota settles once, QuotaSettled=true saved, pending stays!
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(context.Background(), rdb))
+	var uAfterTick1 model.User
+	require.NoError(t, db.First(&uAfterTick1, user.Id).Error)
+	assert.Equal(t, 97250, uAfterTick1.Quota) // 92000 + 5250
+	var tAfterTick1 model.Token
+	require.NoError(t, db.First(&tAfterTick1, token.Id).Error)
+	assert.Equal(t, 97250, tAfterTick1.RemainQuota)
+
+	metaRaw2, err := rdb.Get(context.Background(), BillingPendingMetaPrefix+reqTwoTick).Result()
+	require.NoError(t, err)
+	var meta2 PendingBillingMeta
+	require.NoError(t, common.Unmarshal([]byte(metaRaw2), &meta2))
+	assert.True(t, meta2.QuotaSettled)
+	assert.Equal(t, 2750, meta2.SettledQuota)
+
+	// Tick 2: log row appears -> ONLY log is updated, NO double refund!
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqTwoTick,
+		Type:      model.LogTypeConsume,
+		ChannelId: 70,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		Other:     `{"billing_status":"pending_evidence"}`,
+	}).Error)
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(context.Background(), rdb))
+
+	var uAfterTick2 model.User
+	require.NoError(t, db.First(&uAfterTick2, user.Id).Error)
+	assert.Equal(t, 97250, uAfterTick2.Quota, "must NOT double-refund on tick 2")
+	var updatedLog2 model.Log
+	require.NoError(t, db.Where("request_id = ?", reqTwoTick).First(&updatedLog2).Error)
+	assert.Equal(t, 2750, updatedLog2.Quota)
+
+	// Verify AdjustQuotaDataDelta adjusted CacheQuotaData without incrementing Count
+	model.CacheQuotaDataLock.Lock()
+	require.Len(t, model.CacheQuotaData, 1)
+	for _, qd := range model.CacheQuotaData {
+		assert.Equal(t, 1, qd.Count)
+		assert.Equal(t, 2750, qd.Quota)
+	}
+	model.CacheQuotaDataLock.Unlock()
+
+	// P0-11 CAS test: ReleaseBillingSettlementIdempotency ignores mismatched attemptID, deletes matching one.
+	already, err := ClaimBillingSettlementIdempotency(rdb, "req-cas-1", "evt-1", "att-1")
+	require.NoError(t, err)
+	assert.False(t, already)
+	ReleaseBillingSettlementIdempotency(rdb, "req-cas-1", "evt-1", "att-wrong")
+	existsWrong, err := rdb.Exists(context.Background(), BillingSettledKeyPrefix+"req-cas-1").Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), existsWrong)
+	ReleaseBillingSettlementIdempotency(rdb, "req-cas-1", "evt-1", "att-1")
+	existsMatch, err := rdb.Exists(context.Background(), BillingSettledKeyPrefix+"req-cas-1").Result()
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), existsMatch)
+
+	// P2-3: inMemorySettledClaims 24h TTL + lazy cleanup
+	inMemorySettledMu.Lock()
+	inMemorySettledClaims["req-expired-mem"] = inMemorySettledClaim{
+		claimVal:  "e:a",
+		expiresAt: time.Now().Add(-time.Minute),
+	}
+	inMemorySettledLastSweep = time.Now().Add(-2 * time.Minute)
+	inMemorySettledMu.Unlock()
+	alreadyMem, err := ClaimBillingSettlementIdempotency(nil, "req-fresh-mem", "e2", "a2")
+	require.NoError(t, err)
+	assert.False(t, alreadyMem)
+	inMemorySettledMu.Lock()
+	_, expiredStillPresent := inMemorySettledClaims["req-expired-mem"]
+	freshEntry, freshPresent := inMemorySettledClaims["req-fresh-mem"]
+	delete(inMemorySettledClaims, "req-fresh-mem")
+	inMemorySettledMu.Unlock()
+	assert.False(t, expiredStillPresent, "expired in-memory claim must be lazily cleaned up")
+	assert.True(t, freshPresent)
+	assert.True(t, freshEntry.expiresAt.After(time.Now().Add(23*time.Hour)))
 }

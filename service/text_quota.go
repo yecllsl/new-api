@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -410,6 +411,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
+	upstreamStreamFailed := isRelayUpstreamStreamFailure(relayInfo)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
 	if relayInfo != nil && relayInfo.ChannelMeta != nil && relayInfo.ChannelSetting.UpstreamCostBilling {
@@ -424,6 +426,16 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
+	if upstreamStreamFailed {
+		summary.FixedPriceBilling = false
+		summary.ToolCallSurchargeQuota = decimal.Zero
+		summary.ToolSurchargeItems = nil
+		summary.AudioInputPrice = 0
+		if summary.UpstreamBilling == nil {
+			summary.Quota = 0
+		}
+	}
+
 	var tieredResult *billingexpr.TieredResult
 	var tieredTokens billingexpr.TokenParams
 	tieredBillingApplied := false
@@ -434,7 +446,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if billingUsage == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash) {
 		billingUsage = &dto.Usage{PromptTokens: summary.PromptTokens, CompletionTokens: summary.CompletionTokens, TotalTokens: summary.TotalTokens}
 	}
-	if TieredSettleAllowed(originUsage, summary) || (billingUsage != nil && summary.UpstreamBilling == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash)) {
+	if !upstreamStreamFailed && (TieredSettleAllowed(originUsage, summary) || (billingUsage != nil && summary.UpstreamBilling == nil && snap != nil && billingexpr.UsesFixedPricingByHash(snap.ExprString, snap.ExprHash))) {
 		var tieredUsedVars map[string]bool
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVarsByHash(snap.ExprString, snap.ExprHash)
@@ -452,7 +464,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
-	if summary.UpstreamBilling == nil {
+	if !upstreamStreamFailed && summary.UpstreamBilling == nil {
 		for _, item := range summary.ToolSurchargeItems {
 			q := decimal.NewFromFloat(item.Price).
 				Mul(decimal.NewFromInt(int64(item.Count))).
@@ -479,6 +491,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 			model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 		}
+	} else if upstreamStreamFailed {
+		extraContent = append(extraContent, common.NewMessage("Upstream stream failed, pre-consumed quota refunded"))
+		logger.LogInfo(ctx, common.LogText("upstream stream failed, refunding pre-consumed quota: userId %d, channelId %d, model %s, pre-consumed quota %d, stream=%s",
+			relayInfo.UserId, relayInfo.ChannelId, summary.ModelName, relayInfo.FinalPreConsumedQuota, relayInfo.StreamStatus.Summary()))
 	} else if !summary.hasBillableUsage() {
 		extraContent = append(extraContent, common.NewMessage("Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, common.LogText("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
@@ -516,6 +532,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	extraContent = AppendUpstreamCostLogInfo(other, relayInfo, summary, extraContent)
+	if upstreamStreamFailed && summary.UpstreamBilling == nil {
+		other.SetPublic("billing_status", "upstream_error_refunded")
+	}
 	if adminRejectReason != "" {
 		other.SetAdmin("reject_reason", adminRejectReason)
 	}
@@ -581,5 +600,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	if summary.UpstreamBilling != nil && summary.UpstreamBilling.PendingMeta != nil {
+		if err := EnqueuePendingBillingEvidence(GetBillingEvidenceRedisClient(), *summary.UpstreamBilling.PendingMeta); err != nil {
+			logger.LogError(ctx, fmt.Sprintf("1R-Full enqueue pending_evidence failed: request_id=%s err=%v", summary.UpstreamBilling.PendingMeta.RequestID, err))
+		}
+	}
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
 }
