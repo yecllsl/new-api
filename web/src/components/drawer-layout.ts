@@ -27,6 +27,11 @@ export const sideDrawerContentClassName = (className?: string) =>
     className
   )
 
+export const sideWorkbenchContentClassName = (className?: string) =>
+  sideDrawerContentClassName(
+    cn('max-w-none sm:!max-w-[min(88vw,1320px)]', className)
+  )
+
 export const sideDrawerHeaderClassName = (className?: string) =>
   cn(
     'border-border/70 bg-background/95 border-b px-4 py-3 text-start backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6 sm:py-4',

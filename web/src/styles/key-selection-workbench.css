@@ -1,0 +1,118 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+/* Scoped Suixiang-aligned visual tokens for the Key Selection Workbench */
+.zz-workbench {
+  --zz-bg: #f7f6f2;
+  --zz-bg-soft: #fafaf7;
+  --zz-surface: #ffffff;
+  --zz-ink: #0a0a0a;
+  --zz-ink-2: #525252;
+  --zz-ink-3: #767673;
+  --zz-line: #d4d4d0;
+  --zz-line-soft: #e4e4df;
+  --zz-gold: #bc8a35;
+  --zz-gold-deep: #a06f28;
+  --zz-gold-light: #cda047;
+  --zz-gold-tint: rgba(188, 138, 53, 0.12);
+  --zz-seal: #b8413a;
+  --zz-success: #059669;
+  --zz-warning: #d97706;
+  --zz-info: #2563a6;
+}
+
+.dark .zz-workbench {
+  --zz-bg: #0a0a0a;
+  --zz-bg-soft: #1c1917;
+  --zz-surface: #1c1917;
+  --zz-ink: #fafaf9;
+  --zz-ink-2: #d6d3d1;
+  --zz-ink-3: #a8a29e;
+  --zz-line: #44403c;
+  --zz-line-soft: #292524;
+  --zz-gold: #cda047;
+  --zz-gold-deep: #e0b863;
+  --zz-gold-light: #cda047;
+  --zz-gold-tint: rgba(205, 160, 71, 0.16);
+  --zz-seal: #ef4444;
+  --zz-success: #10b981;
+  --zz-warning: #f59e0b;
+  --zz-info: #38bdf8;
+}
+
+.zz-workbench-surface {
+  background-color: var(--zz-bg-soft);
+  color: var(--zz-ink);
+}
+
+.zz-workbench-card {
+  background-color: var(--zz-surface);
+  border-color: var(--zz-line-soft);
+}
+
+.zz-workbench-choice {
+  border-color: var(--zz-line);
+  background-color: var(--zz-surface);
+  color: var(--zz-ink);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.zz-workbench-choice:hover:not(:disabled) {
+  border-color: var(--zz-gold);
+  background-color: var(--zz-bg-soft);
+}
+
+.zz-workbench-choice[data-active='true'] {
+  border-color: var(--zz-gold);
+  background-color: var(--zz-gold-tint);
+  box-shadow: 0 0 0 1px var(--zz-gold);
+}
+
+.zz-rate-hero {
+  background-color: var(--zz-surface);
+  border-color: var(--zz-line);
+}
+
+.zz-rate-hero[data-status='available'] {
+  border-color: color-mix(in srgb, var(--zz-success) 45%, var(--zz-line));
+}
+
+.zz-rate-hero[data-status='degraded'] {
+  border-color: color-mix(in srgb, var(--zz-warning) 55%, var(--zz-line));
+}
+
+.zz-rate-hero[data-status='unavailable'] {
+  border-color: color-mix(in srgb, var(--zz-seal) 55%, var(--zz-line));
+}
+
+.zz-workbench-primary-btn {
+  background: linear-gradient(to right, var(--zz-gold), var(--zz-gold-deep));
+  color: #ffffff;
+  border: none;
+}
+
+.dark .zz-workbench-primary-btn {
+  color: #0a0a0a;
+}
+
+.zz-workbench-primary-btn:hover:not(:disabled) {
+  filter: brightness(0.95);
+}

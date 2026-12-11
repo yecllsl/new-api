@@ -158,6 +158,7 @@ export function useApiKeysColumns(now: number): ColumnDef<ApiKey>[] {
             <ApiKeyGroupCell
               group={group}
               ratio={groupRatios[group]}
+              selectionScope={apiKey.selection_scope}
               crossGroupRetry={apiKey.cross_group_retry}
               shouldReduceMotion={shouldReduceMotion}
             />
