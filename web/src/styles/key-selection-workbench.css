@@ -1,0 +1,1169 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+
+/* ==========================================================================
+   Scoped Suixiang & Prototype v2.4 Tokens for the Key Selection Workbench
+   ========================================================================== */
+.zz-workbench {
+  --zz-bg: #f7f6f2;
+  --zz-bg-soft: #fafaf7;
+  --zz-surface: #ffffff;
+  --zz-ink: #0a0a0a;
+  --zz-ink-2: #525252;
+  --zz-ink-3: #767673;
+  --zz-line: #d4d4d0;
+  --zz-line-soft: #e4e4df;
+  --zz-gold: #bc8a35;
+  --zz-gold-deep: #a06f28;
+  --zz-gold-light: #cda047;
+  --zz-gold-tint: rgba(188, 138, 53, 0.12);
+  --zz-tab-surface: #fbf5e6;
+  --zz-seal: #b8413a;
+  --zz-success: #059669;
+  --zz-warning: #d97706;
+  --zz-info: #2563a6;
+
+  /* Map scoped shadcn tokens to Suixiang warm palette inside the workbench */
+  --background: var(--zz-bg);
+  --foreground: var(--zz-ink);
+  --card: var(--zz-surface);
+  --card-foreground: var(--zz-ink);
+  --primary: var(--zz-gold);
+  --primary-foreground: #ffffff;
+  --muted: var(--zz-bg-soft);
+  --muted-foreground: var(--zz-ink-3);
+  --border: var(--zz-line);
+  --input: var(--zz-line-soft);
+  --ring: var(--zz-gold);
+  --destructive: var(--zz-seal);
+  --success: var(--zz-success);
+  --warning: var(--zz-warning);
+  --info: var(--zz-info);
+
+  background-color: var(--zz-bg);
+  color: var(--zz-ink);
+}
+
+.dark .zz-workbench {
+  --zz-bg: #0a0a0a;
+  --zz-bg-soft: #1c1917;
+  --zz-surface: #1c1917;
+  --zz-ink: #fafaf9;
+  --zz-ink-2: #d6d3d1;
+  --zz-ink-3: #a8a29e;
+  --zz-line: #44403c;
+  --zz-line-soft: #292524;
+  --zz-gold: #cda047;
+  --zz-gold-deep: #e0b863;
+  --zz-gold-light: #cda047;
+  --zz-gold-tint: rgba(205, 160, 71, 0.16);
+  --zz-tab-surface: #262016;
+  --zz-seal: #ef4444;
+  --zz-success: #10b981;
+  --zz-warning: #f59e0b;
+  --zz-info: #38bdf8;
+
+  --primary-foreground: #0a0a0a;
+}
+
+.zz-workbench-surface {
+  background-color: var(--zz-bg);
+  color: var(--zz-ink);
+}
+
+.zz-workbench-card {
+  background-color: var(--zz-surface);
+  border-color: var(--zz-line);
+}
+
+/* ==========================================================================
+   2-Row × 2-Column Fixed-Header Dual-Scroll Workbench Grid
+   ========================================================================== */
+.zz-workbench-grid {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.52fr) minmax(360px, 0.92fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
+  background-color: var(--zz-bg);
+  color: var(--zz-ink);
+}
+
+/* Row 1: Fixed Top Quick-Presets Bar */
+.zz-shortcuts-row {
+  grid-column: 1 / -1;
+  min-height: 0;
+  max-height: 40vh;
+  overflow-y: auto;
+  border-bottom: 1px solid color-mix(in srgb, var(--zz-line) 78%, transparent);
+  background: color-mix(in srgb, var(--zz-bg-soft) 55%, var(--zz-bg));
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.zz-shortcuts-row .zz-bookmark-rail {
+  padding-top: 15px;
+}
+
+.zz-shortcuts-row .zz-section-body {
+  padding: 9px 22px 10px 16px;
+  gap: 8px;
+}
+
+/* Row 2 Col 1: Left Form Column (Independent Scroll) */
+.zz-form-col {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0;
+  border-right: 1px solid color-mix(in srgb, var(--zz-line) 78%, transparent);
+  background: var(--zz-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+/* Row 2 Col 2: Right Live Preview Column (Independent Scroll) */
+.zz-preview-col {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 18px;
+  background: color-mix(in srgb, var(--zz-bg-soft) 68%, var(--zz-bg));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ==========================================================================
+   Left Bookmark Rail & Horizontal Section Layout (Prototype styles.css:924-1055)
+   ========================================================================== */
+.zz-drawer-section {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  align-items: stretch;
+  border-bottom: 1px solid color-mix(in srgb, var(--zz-line) 70%, transparent);
+}
+
+.zz-drawer-section:last-child {
+  border-bottom: 0;
+}
+
+.zz-bookmark-rail {
+  position: relative;
+  padding: 11px 8px 11px 0;
+  border-right: 1px solid color-mix(in srgb, var(--zz-line) 68%, transparent);
+  background: color-mix(in srgb, var(--zz-bg-soft) 72%, var(--zz-bg));
+  display: flex;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+.zz-bookmark-tab {
+  --bm-accent: var(--zz-ink-3);
+  --bm-bg: var(--zz-surface);
+  --bm-border: var(--zz-line);
+  --bm-fg: var(--zz-ink);
+  position: relative;
+  width: calc(100% + 2px);
+  margin-right: -2px;
+  min-height: 28px;
+  padding: 5px 8px 5px 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--bm-border);
+  border-left: 3.5px solid var(--bm-accent);
+  border-radius: 0 9px 9px 0;
+  background: var(--bm-bg);
+  color: var(--bm-fg);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  text-align: left;
+  box-shadow:
+    0 2px 6px -2px rgba(0, 0, 0, 0.08),
+    1px 0 0 0 var(--bm-bg);
+}
+
+.zz-bookmark-tab svg {
+  flex-shrink: 0;
+  opacity: 0.92;
+}
+
+.zz-bookmark-tab.is-primary {
+  --bm-accent: var(--zz-gold);
+  --bm-bg: color-mix(in srgb, var(--zz-gold) 11%, var(--zz-surface));
+  --bm-border: color-mix(in srgb, var(--zz-gold) 32%, var(--zz-line));
+  --bm-fg: var(--zz-gold-deep);
+}
+
+.dark .zz-bookmark-tab.is-primary {
+  --bm-fg: var(--zz-gold);
+}
+
+.zz-bookmark-tab.is-info {
+  --bm-accent: var(--zz-info);
+  --bm-bg: color-mix(in srgb, var(--zz-info) 10%, var(--zz-surface));
+  --bm-border: color-mix(in srgb, var(--zz-info) 30%, var(--zz-line));
+  --bm-fg: var(--zz-info);
+}
+
+.zz-bookmark-tab.is-success {
+  --bm-accent: var(--zz-success);
+  --bm-bg: color-mix(in srgb, var(--zz-success) 10%, var(--zz-surface));
+  --bm-border: color-mix(in srgb, var(--zz-success) 30%, var(--zz-line));
+  --bm-fg: var(--zz-success);
+}
+
+.zz-bookmark-tab.is-neutral {
+  --bm-accent: var(--zz-ink-3);
+  --bm-bg: var(--zz-surface);
+  --bm-border: var(--zz-line);
+  --bm-fg: var(--zz-ink);
+}
+
+.zz-bookmark-toggle-btn {
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.zz-bookmark-toggle-btn:hover {
+  background: var(--zz-bg-soft);
+}
+
+.zz-section-body {
+  padding: 10px 20px 11px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Horizontal Form Row inside Section Body */
+.zz-form-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.zz-form-row.align-center {
+  align-items: center;
+}
+
+.zz-form-row-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--zz-ink-3);
+  line-height: 1.35;
+  padding-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.zz-form-row.align-center .zz-form-row-label {
+  padding-top: 0;
+}
+
+.zz-form-row-control {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ==========================================================================
+   Top 4 Shortcut Entries + Connected Folder-Tab Contour (Requirements 3 & 4)
+   ========================================================================== */
+.zz-shortcuts-bar {
+  width: 100%;
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  position: relative;
+  z-index: 2;
+}
+
+.zz-preset-cards-group {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: stretch;
+}
+
+.zz-shortcuts-or-divider {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  position: relative;
+  width: 22px;
+}
+
+.zz-shortcuts-or-divider::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 50%;
+  width: 1px;
+  background: var(--zz-line);
+}
+
+.zz-shortcuts-or-divider span {
+  position: relative;
+  z-index: 1;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--zz-ink-3);
+  background: var(--zz-bg);
+  padding: 2px 4px;
+  border-radius: 9999px;
+}
+
+.zz-quick-card {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  min-height: 50px;
+  border-radius: 10px;
+  border: 1.5px solid var(--zz-line);
+  background: var(--zz-surface);
+  color: var(--zz-ink);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  text-align: left;
+  gap: 9px;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    background-color 160ms ease;
+}
+
+.zz-quick-card:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--zz-gold) 50%, var(--zz-line));
+  box-shadow: 0 6px 16px -10px
+    color-mix(in srgb, var(--zz-gold) 28%, transparent);
+}
+
+.zz-quick-card[data-active='true'] {
+  border-color: var(--zz-gold);
+  background: color-mix(in srgb, var(--zz-gold) 8%, var(--zz-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zz-gold) 15%, transparent);
+}
+
+/* Connected Folder-Tab Active Bridge (Req 4) */
+.zz-quick-card[data-expanded='true'] {
+  position: relative;
+  z-index: 3;
+  border: 2px solid var(--zz-gold);
+  border-bottom-color: transparent;
+  border-radius: 10px 10px 0 0;
+  background: var(--zz-tab-surface);
+  box-shadow: none;
+  margin-bottom: -10px;
+  padding-bottom: calc(7px + 10px);
+}
+
+.zz-quick-card[data-expanded='true']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 4px;
+  background: var(--zz-tab-surface);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.zz-quick-icon-wrap {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--zz-bg-soft) 80%, var(--zz-bg));
+  border: 1px solid var(--zz-line);
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.zz-quick-icon-wrap svg {
+  width: 24px;
+  height: 24px;
+}
+
+.zz-quick-card[data-expanded='true'] .zz-quick-icon-wrap,
+.zz-quick-card[data-active='true'] .zz-quick-icon-wrap,
+.zz-quick-card:hover .zz-quick-icon-wrap {
+  background: color-mix(in srgb, var(--zz-gold) 10%, var(--zz-surface));
+  border-color: color-mix(in srgb, var(--zz-gold) 38%, transparent);
+}
+
+.zz-quick-card-head {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.zz-quick-card-title {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--zz-ink);
+}
+
+.zz-quick-card-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--zz-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.zz-quick-card-right {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.zz-options-count-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--zz-line);
+  background: var(--zz-bg-soft);
+  color: var(--zz-ink-3);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.zz-quick-card[data-expanded='true'] .zz-options-count-tag,
+.zz-quick-card[data-active='true'] .zz-options-count-tag {
+  border-color: color-mix(in srgb, var(--zz-gold) 50%, transparent);
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+}
+
+.dark .zz-quick-card[data-expanded='true'] .zz-options-count-tag,
+.dark .zz-quick-card[data-active='true'] .zz-options-count-tag {
+  color: var(--zz-gold);
+}
+
+.zz-quick-direct-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--zz-info) 12%, var(--zz-surface));
+  color: var(--zz-info);
+  border: 1px solid color-mix(in srgb, var(--zz-info) 30%, transparent);
+}
+
+/* Expert Entry Card */
+.zz-expert-entry {
+  flex: 0 0 228px;
+  min-width: 0;
+  min-height: 50px;
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1.5px dashed color-mix(in srgb, var(--zz-gold) 42%, var(--zz-line));
+  background: color-mix(in srgb, var(--zz-bg-soft) 60%, var(--zz-bg));
+  color: var(--zz-ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.zz-expert-entry:hover {
+  background: color-mix(in srgb, var(--zz-gold) 8%, var(--zz-bg-soft));
+  border-color: color-mix(in srgb, var(--zz-gold) 55%, var(--zz-line));
+}
+
+.zz-expert-entry[data-active='true'] {
+  border-style: solid;
+  border-color: var(--zz-gold);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--zz-gold) 12%, var(--zz-surface)),
+    color-mix(in srgb, var(--zz-gold) 5%, var(--zz-surface))
+  );
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zz-gold) 16%, transparent);
+}
+
+.zz-expert-entry[data-active='true']::after {
+  content: '';
+  position: absolute;
+  bottom: -5px;
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%) rotate(45deg);
+  background: color-mix(in srgb, var(--zz-gold) 7%, var(--zz-surface));
+  border-right: 1.5px solid var(--zz-gold);
+  border-bottom: 1.5px solid var(--zz-gold);
+}
+
+.zz-expert-icon-circle {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--zz-bg);
+  border: 1px solid var(--zz-line);
+  color: var(--zz-ink-3);
+}
+
+.zz-expert-entry[data-active='true'] .zz-expert-icon-circle,
+.zz-expert-entry:hover .zz-expert-icon-circle {
+  border-color: color-mix(in srgb, var(--zz-gold) 45%, transparent);
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+}
+
+.dark .zz-expert-entry[data-active='true'] .zz-expert-icon-circle,
+.dark .zz-expert-entry:hover .zz-expert-icon-circle {
+  color: var(--zz-gold);
+}
+
+.zz-expert-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--zz-bg-soft);
+  color: var(--zz-ink-3);
+  border: 1px solid var(--zz-line);
+}
+
+.zz-expert-entry[data-active='true'] .zz-expert-mode-pill {
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+  border-color: color-mix(in srgb, var(--zz-gold) 36%, transparent);
+}
+
+.dark .zz-expert-entry[data-active='true'] .zz-expert-mode-pill {
+  color: var(--zz-gold);
+}
+
+.zz-expert-live-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--zz-gold);
+}
+
+/* Connected Sub-Options Panel */
+.zz-quick-options-panel {
+  position: relative;
+  z-index: 1;
+  border: 2px solid var(--zz-gold);
+  border-radius: 12px;
+  background: var(--zz-tab-surface);
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.zz-quick-options-panel[data-owner='codex'] {
+  border-top-left-radius: 0;
+}
+
+.zz-preset-tray-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--zz-gold-deep);
+  line-height: 1.3;
+}
+
+.dark .zz-preset-tray-header {
+  color: var(--zz-gold-light);
+}
+
+.zz-quick-options-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.zz-quick-options-grid[data-single='true'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.zz-quick-option-btn {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--zz-line);
+  background: var(--zz-surface);
+  color: var(--zz-ink);
+  padding: 8px 11px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease,
+    background-color 150ms ease;
+}
+
+.zz-quick-option-btn:hover:not(:disabled) {
+  border-color: var(--zz-gold);
+  background: color-mix(in srgb, var(--zz-gold) 4%, var(--zz-surface));
+}
+
+.zz-quick-option-btn[data-active='true'] {
+  border: 2px solid var(--zz-gold);
+  background: var(--zz-surface);
+  box-shadow: 0 4px 12px -6px
+    color-mix(in srgb, var(--zz-gold) 40%, transparent);
+}
+
+.zz-quick-option-btn:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.zz-preset-selected-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+  border: 1px solid color-mix(in srgb, var(--zz-gold) 40%, transparent);
+}
+
+.dark .zz-preset-selected-pill {
+  color: var(--zz-gold);
+}
+
+/* ==========================================================================
+   Routing Strategy 5-Card Row (Requirements 3 & 5)
+   ========================================================================== */
+.zz-strategy-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.zz-strategy-card {
+  border-radius: 10px;
+  border: 1.5px solid var(--zz-line);
+  background: var(--zz-surface);
+  color: var(--zz-ink);
+  padding: 8px 9px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  height: 100%;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.zz-strategy-card:hover:not(:disabled) {
+  background: var(--zz-bg-soft);
+  border-color: color-mix(in srgb, var(--zz-gold) 50%, var(--zz-line));
+}
+
+.zz-strategy-card[data-active='true'] {
+  border-color: var(--zz-gold);
+  background: color-mix(in srgb, var(--zz-gold) 10%, var(--zz-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zz-gold) 18%, transparent);
+}
+
+.zz-strategy-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.zz-strategy-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 3px;
+  column-gap: 4px;
+}
+
+.zz-strategy-card-title {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--zz-ink);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.zz-strategy-card-desc {
+  font-size: 0.6875rem;
+  font-weight: 400;
+  line-height: 1.35;
+  color: var(--zz-ink-3);
+}
+
+.zz-direct-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--zz-info) 35%, var(--zz-line));
+  border-top: 2px solid color-mix(in srgb, var(--zz-info) 65%, var(--zz-gold));
+  background: color-mix(in srgb, var(--zz-info) 7%, var(--zz-surface));
+  font-size: 12px;
+  color: var(--zz-ink-2);
+}
+
+/* ==========================================================================
+   Modality Tabs, Model Family Pills, & Scope Controls
+   ========================================================================== */
+.zz-modality-tab {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--zz-line);
+  background: var(--zz-surface);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--zz-ink-3);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.zz-modality-tab:hover:not(:disabled) {
+  background: var(--zz-bg-soft);
+  color: var(--zz-ink);
+}
+
+.zz-modality-tab[aria-selected='true'] {
+  border-color: var(--zz-gold);
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+  font-weight: 600;
+}
+
+.dark .zz-modality-tab[aria-selected='true'] {
+  color: var(--zz-gold);
+}
+
+.zz-modality-tab:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.zz-family-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--zz-line);
+  background: var(--zz-surface);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--zz-ink);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.zz-family-pill:hover:not(:disabled) {
+  background: var(--zz-bg-soft);
+}
+
+.zz-family-pill[aria-pressed='true'] {
+  border-color: var(--zz-gold);
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+  font-weight: 600;
+}
+
+.dark .zz-family-pill[aria-pressed='true'] {
+  color: var(--zz-gold);
+}
+
+.zz-family-pill:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.zz-override-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--zz-line);
+  background: color-mix(in srgb, var(--zz-bg-soft) 70%, var(--zz-bg));
+  font-size: 12px;
+  color: var(--zz-ink-3);
+}
+
+/* ==========================================================================
+   Right Column: Live Rate Hero Box & Scope Summary Card
+   ========================================================================== */
+.zz-rate-hero {
+  border-radius: 16px;
+  border: 2px solid var(--zz-gold);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--zz-gold) 10%, var(--zz-surface)),
+    var(--zz-surface)
+  );
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 10px 26px -14px
+    color-mix(in srgb, var(--zz-gold) 45%, transparent);
+  transition:
+    border-color 180ms ease,
+    background 180ms ease;
+}
+
+.zz-rate-hero[data-status='available'] {
+  border-color: var(--zz-gold);
+}
+
+.zz-rate-hero[data-status='degraded'] {
+  border-color: var(--zz-warning);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--zz-warning) 13%, var(--zz-surface)),
+    var(--zz-surface)
+  );
+  box-shadow: 0 10px 26px -14px
+    color-mix(in srgb, var(--zz-warning) 45%, transparent);
+}
+
+.zz-rate-hero[data-status='unavailable'] {
+  border-color: var(--zz-seal);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--zz-seal) 12%, var(--zz-surface)),
+    var(--zz-surface)
+  );
+  box-shadow: 0 10px 26px -14px
+    color-mix(in srgb, var(--zz-seal) 45%, transparent);
+}
+
+.zz-price-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--zz-gold) 45%, var(--zz-line));
+  background: var(--zz-surface);
+  color: var(--zz-gold-deep);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.dark .zz-price-mode-toggle {
+  color: var(--zz-gold);
+}
+
+.zz-price-mode-toggle:hover {
+  background: var(--zz-gold-tint);
+}
+
+.zz-ref-model-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--zz-bg);
+  border: 1px solid var(--zz-line);
+}
+
+.zz-ref-model-pill {
+  font-size: 11px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--zz-line);
+  background: var(--zz-surface);
+  color: var(--zz-ink-3);
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.zz-ref-model-pill:hover {
+  background: var(--zz-bg-soft);
+  color: var(--zz-ink);
+}
+
+.zz-ref-model-pill[data-active='true'] {
+  border-color: var(--zz-gold);
+  background: var(--zz-gold-tint);
+  color: var(--zz-gold-deep);
+  font-weight: 600;
+}
+
+.dark .zz-ref-model-pill[data-active='true'] {
+  color: var(--zz-gold);
+}
+
+/* ==========================================================================
+   Legacy Choice Helper & Primary Gold Gradient Submit Button
+   ========================================================================== */
+.zz-workbench-choice {
+  border-color: var(--zz-line);
+  background-color: var(--zz-surface);
+  color: var(--zz-ink);
+  transition:
+    border-color 150ms ease,
+    background-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.zz-workbench-choice:hover:not(:disabled) {
+  border-color: var(--zz-gold);
+  background-color: var(--zz-bg-soft);
+}
+
+.zz-workbench-choice[data-active='true'] {
+  border-color: var(--zz-gold);
+  background-color: var(--zz-gold-tint);
+  box-shadow: 0 0 0 1px var(--zz-gold);
+}
+
+.zz-workbench-primary-btn {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #bc8a35),
+    var(--zz-gold-deep, #a06f28)
+  );
+  color: #ffffff;
+  border: none;
+  box-shadow: 0 4px 6px -1px rgba(188, 138, 53, 0.25);
+}
+
+.dark .zz-workbench-primary-btn {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #cda047),
+    var(--zz-gold-deep, #e0b863)
+  );
+  color: #0a0a0a;
+}
+
+.zz-workbench-primary-btn:hover:not(:disabled) {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #bc8a35),
+    var(--zz-gold-deep, #a06f28)
+  );
+  filter: brightness(0.95);
+}
+
+.dark .zz-workbench-primary-btn:hover:not(:disabled) {
+  background: linear-gradient(
+    to right,
+    var(--zz-gold, #cda047),
+    var(--zz-gold-deep, #e0b863)
+  );
+  filter: brightness(0.95);
+}
+
+/* ==========================================================================
+   Responsive Breakpoints (<=980px single-column flow, <=640px stacked rows)
+   ========================================================================== */
+@media (max-width: 980px) {
+  .zz-workbench-grid {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto;
+    overflow-y: auto;
+  }
+
+  .zz-shortcuts-row {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .zz-form-col,
+  .zz-preview-col {
+    overflow: visible;
+    border-right: 0;
+  }
+
+  .zz-preview-col {
+    border-top: 1px solid var(--zz-line);
+  }
+
+  .zz-shortcuts-bar {
+    flex-wrap: wrap;
+  }
+
+  .zz-preset-cards-group {
+    flex: 1 1 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .zz-shortcuts-or-divider {
+    display: none;
+  }
+
+  .zz-expert-entry {
+    flex: 1 1 100%;
+  }
+
+  .zz-quick-card[data-expanded='true'] {
+    margin-bottom: 0;
+    padding-bottom: 7px;
+    border-bottom-color: var(--zz-gold);
+    border-radius: 10px;
+  }
+
+  .zz-quick-card[data-expanded='true']::after {
+    display: none;
+  }
+
+  .zz-quick-options-panel[data-owner='codex'] {
+    border-top-left-radius: 12px;
+  }
+
+  .zz-quick-options-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .zz-strategy-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .zz-shortcuts-row,
+  .zz-drawer-section {
+    grid-template-columns: 1fr;
+  }
+
+  .zz-bookmark-rail {
+    border-right: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--zz-line) 60%, transparent);
+    padding: 8px 14px 8px 0;
+  }
+
+  .zz-shortcuts-row .zz-bookmark-rail {
+    padding-top: 8px;
+  }
+
+  .zz-bookmark-tab {
+    width: auto;
+    margin-right: 0;
+  }
+
+  .zz-form-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  .zz-form-row-label {
+    padding-top: 0;
+  }
+
+  .zz-shortcuts-row .zz-section-body,
+  .zz-section-body,
+  .zz-preview-col {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .zz-preset-cards-group,
+  .zz-quick-options-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .zz-strategy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

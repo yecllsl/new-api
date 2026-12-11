@@ -148,7 +148,10 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return true
 	}
 
-	usage, streamAPIError := geminiStreamHandler(c, info, resp, func(_ string, geminiResponse *dto.GeminiChatResponse) bool {
+	usage, streamAPIError := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+		if _, _, isErr := extractGeminiStreamError(data); isErr {
+			return true
+		}
 		hostedBridge.Observe(geminiResponse)
 		return sendChunk(geminiResponse)
 	})
@@ -158,11 +161,32 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		}
 		return usage, streamAPIError
 	}
-	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
-		if info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
-			failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+	if info.StreamStatus != nil {
+		if info.StreamStatus.ResponseFailed() {
+			if info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
+				snap := info.StreamStatus.OutcomeSnapshot()
+				errMsg := "gemini stream failed"
+				if snap.ErrorCode != "" {
+					errMsg = fmt.Sprintf("gemini stream failed: %s", snap.ErrorCode)
+				}
+				failResponsesStream(errors.New(errMsg))
+			}
+			return usage, streamErr
 		}
-		return usage, nil
+		if !info.StreamStatus.IsNormalEnd() {
+			if info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
+				failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+			}
+			return usage, streamErr
+		}
+		snap := info.StreamStatus.OutcomeSnapshot()
+		if snap.ExpectsTerminal &&
+			snap.EndReason == relaycommon.StreamEndReasonEOF &&
+			snap.Response == relaycommon.ResponseOutcomeUnknown {
+			// Abrupt upstream truncation without finishReason: do not synthesize response.completed.
+			failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly without terminal finish reason: %s", info.StreamStatus.Summary()))
+			return usage, streamErr
+		}
 	}
 	if streamErr != nil {
 		return nil, streamErr

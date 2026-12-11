@@ -19,6 +19,53 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 // ============================================================================
+// Key Selection BFF Types & Schemas (v2.4)
+// ============================================================================
+
+export type KeySelectionMode = 'routed' | 'direct'
+
+export type KeySelectionModality =
+  | 'all'
+  | 'llm'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'embedding'
+  | 'rerank'
+  | 'other'
+
+export type KeySelectionFamily =
+  | 'all'
+  | 'gpt'
+  | 'claude'
+  | 'gemini'
+  | 'grok'
+  | 'glm'
+  | 'deepseek'
+  | 'kimi'
+  | 'qwen'
+  | 'other'
+
+export type KeySelectionTierFamily = 'gpt' | 'claude' | 'grok'
+
+export type KeySelectionClipReason =
+  | 'clipped_by_max_rate'
+  | 'clipped_by_tier'
+  | 'clipped_by_quality_gate'
+  | 'clipped_by_pool_cap'
+
+export const selectionScopeSchema = z.object({
+  mode: z.enum(['routed', 'direct']).optional(),
+  modality: z.string().optional(),
+  family: z.string().optional(),
+  display_tier: z.string().nullish(),
+  max_rate: z.number().nullish(),
+  quality_gate: z.boolean().optional(),
+})
+
+export type SelectionScope = z.infer<typeof selectionScopeSchema>
+
+// ============================================================================
 // API Key Schema & Types
 // ============================================================================
 
@@ -47,6 +94,7 @@ export const apiKeySchema = z.object({
   model_limits: z.string().nullish().default(''),
   allow_ips: z.string().nullish().default(''),
   allow_user_quota_query: z.boolean().optional().default(false),
+  selection_scope: selectionScopeSchema.nullish(),
 })
 
 export type ApiKey = z.infer<typeof apiKeySchema>
@@ -96,6 +144,58 @@ export interface ApiKeyFormData {
   group: string
   auto_groups: string[]
   cross_group_retry: boolean
+  selection_scope?: SelectionScope
+}
+
+export interface KeySelectionGroupCapability {
+  id: string
+  label: string
+  mode: KeySelectionMode
+  status: 'open' | 'coming_soon'
+}
+
+export interface KeySelectionCapabilities {
+  groups: KeySelectionGroupCapability[]
+  tier_calibration_ready: boolean
+  tier_calibration_notice: string
+  default_markup: number
+  sample_models: Record<string, string>
+  official_prices_ready: boolean
+}
+
+export interface RatePreviewRequest {
+  group: string
+  modality: KeySelectionModality
+  family: KeySelectionFamily
+  display_tier?: string
+  max_rate?: number | null
+  quality_gate?: boolean
+  sample_model: string
+  include_price_quote?: boolean
+}
+
+export interface OfficialPricePer1M {
+  input_usd: number
+  output_usd: number
+}
+
+export interface DirectChannelPreview {
+  group?: string
+  mode?: string
+  models?: string[]
+}
+
+export interface RatePreviewResponse {
+  status: 'available' | 'degraded' | 'unavailable'
+  estimated_rate: number | null
+  jump_rate: number | null
+  display_low: string | null
+  display_high: string | null
+  has_backup: boolean
+  clip_reasons: string[]
+  snapshot_version: string
+  official_price_per_1m: OfficialPricePer1M | null
+  direct_channel_preview?: DirectChannelPreview | null
 }
 
 export interface TokenAutoGroupsConfig {

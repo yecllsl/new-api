@@ -39,6 +39,11 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+	// UpstreamCostBilling enables 1R-Full upstream-cost billing via LiteLLM
+	// Redis final evidence for this channel.
+	UpstreamCostBilling bool `json:"upstream_cost_billing,omitempty"`
+	// UpstreamCostMarkup multiplies the LiteLLM cost; values <= 0 default to 1.1.
+	UpstreamCostMarkup float64 `json:"upstream_cost_markup,omitempty"`
 }
 
 // BindsTaskPlugin reports whether the channel is bound to the task plugin,

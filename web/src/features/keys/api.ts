@@ -26,6 +26,9 @@ import type {
   SearchApiKeysParams,
   ApiKeyFormData,
   TokenAutoGroupsConfig,
+  KeySelectionCapabilities,
+  RatePreviewRequest,
+  RatePreviewResponse,
 } from './types'
 
 // ============================================================================
@@ -124,4 +127,66 @@ export async function fetchTokenKeysBatch(ids: number[]): Promise<{
 }> {
   const res = await api.post('/api/token/batch/keys', { ids })
   return res.data
+}
+
+// ============================================================================
+// Key Selection BFF APIs
+// ============================================================================
+
+function isValidCapabilitiesPayload(
+  value: unknown
+): value is KeySelectionCapabilities {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    Array.isArray(record.groups) &&
+    record.groups.length > 0 &&
+    typeof record.tier_calibration_ready === 'boolean'
+  )
+}
+
+export async function getKeySelectionCapabilities(): Promise<KeySelectionCapabilities> {
+  const res = await api.get('/api/zz/capabilities', {
+    skipErrorHandler: true,
+  })
+  const body = res.data as unknown
+  if (isValidCapabilitiesPayload(body)) {
+    return body
+  }
+  if (body && typeof body === 'object') {
+    const wrapped = body as { success?: boolean; data?: unknown }
+    if (wrapped.success && isValidCapabilitiesPayload(wrapped.data)) {
+      return wrapped.data
+    }
+  }
+  throw new Error('Invalid key selection capabilities response')
+}
+
+export async function postKeySelectionRatePreview(
+  payload: RatePreviewRequest
+): Promise<RatePreviewResponse> {
+  const res = await api.post('/api/zz/rate-preview', payload, {
+    skipErrorHandler: true,
+  })
+  const body = res.data as unknown
+  if (
+    body &&
+    typeof body === 'object' &&
+    'status' in body &&
+    typeof (body as { status?: unknown }).status === 'string'
+  ) {
+    return body as RatePreviewResponse
+  }
+  if (body && typeof body === 'object') {
+    const wrapped = body as { success?: boolean; data?: unknown }
+    if (
+      wrapped.success &&
+      wrapped.data &&
+      typeof wrapped.data === 'object' &&
+      'status' in wrapped.data
+    ) {
+      return wrapped.data as RatePreviewResponse
+    }
+  }
+  throw new Error('Invalid rate preview response')
 }

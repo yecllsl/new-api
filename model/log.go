@@ -2,9 +2,11 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
@@ -100,6 +102,74 @@ func ensureLogRequestId(log *Log) {
 func createLog(log *Log) error {
 	ensureLogRequestId(log)
 	return LOG_DB.Create(log).Error
+}
+
+// UpdatePendingConsumeLogByRequestID updates a single type=2 pending_evidence
+// consume log row in-place once late 1R-Full evidence arrives (zero type=3 rows).
+func UpdatePendingConsumeLogByRequestID(requestID string, quota int, other *LogOther) error {
+	if LOG_DB == nil || requestID == "" {
+		return nil
+	}
+	updates := map[string]any{
+		"quota": quota,
+	}
+	if other != nil {
+		updates["other"] = other.JSONString()
+	}
+	return LOG_DB.Model(&Log{}).
+		Where("request_id = ? AND type = ?", requestID, LogTypeConsume).
+		Updates(updates).Error
+}
+
+// MergeAndUpdatePendingConsumeLogByRequestID preserves existing public/admin
+// fields in a pending_evidence type=2 log row while updating settlement fields.
+func MergeAndUpdatePendingConsumeLogByRequestID(requestID string, quota int, publicFields map[string]any) error {
+	if LOG_DB == nil {
+		return errors.New("log database unavailable")
+	}
+	if requestID == "" {
+		return gorm.ErrRecordNotFound
+	}
+	var existing Log
+	if err := LOG_DB.Where("request_id = ? AND type = ?", requestID, LogTypeConsume).Take(&existing).Error; err != nil {
+		return err
+	}
+	rawOther := make(map[string]any)
+	if strings.TrimSpace(existing.Other) != "" {
+		_ = common.Unmarshal([]byte(existing.Other), &rawOther)
+	}
+	for k, v := range publicFields {
+		if !isReservedLogOtherKey(k) {
+			rawOther[k] = v
+		}
+	}
+	delete(rawOther, "api_base")
+	encoded, err := common.Marshal(rawOther)
+	if err != nil {
+		return err
+	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		chCtx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+			"mutations_sync": 1,
+		}))
+		return LOG_DB.WithContext(chCtx).Exec(
+			"ALTER TABLE logs UPDATE quota = ?, other = ? WHERE request_id = ? AND type = ?",
+			quota, string(encoded), requestID, LogTypeConsume,
+		).Error
+	}
+	res := LOG_DB.Model(&Log{}).
+		Where("request_id = ? AND type = ?", requestID, LogTypeConsume).
+		Updates(map[string]any{
+			"quota": quota,
+			"other": string(encoded),
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return nil
 }
 
 func clickHouseLogOrder(prefix string) string {

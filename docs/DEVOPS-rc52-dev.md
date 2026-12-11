@@ -129,7 +129,7 @@ git push -u origin feature/<主题>
 ```bash
 git checkout rc52-dev
 git pull --ff-only origin rc52-dev
-git branch -d feature/<主题>
+git branch -D feature/<主题>    # Squash merge 生成新提交，本地删分支需用 -D
 git push origin --delete feature/<主题>
 ```
 
@@ -163,6 +163,8 @@ git push -u origin sync/upstream-$(date +%Y%m%d)
 # 到 GitHub 提 PR，目标 rc52-dev，标题写 "sync: upstream main YYYY-MM-DD"
 # PR 描述重点说明：带入哪些上游提交、冲突怎么解的、是否影响本地改动
 ```
+
+> **合并方式注意**：普通 `feature/`、`fix/`、`agent/` PR 用 **Squash and merge**；唯独 `sync/upstream-*` PR 应使用 **Create a merge commit**，保留 `upstream/main` 父提交拓扑，避免下次同步时 `merge-base` 回退而重复触发已解决的冲突。
 
 频率建议每月一次或按需（上游修了关心的 bug 时）。避免积累太多导致一次性冲突爆炸。
 

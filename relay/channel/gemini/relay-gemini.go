@@ -314,6 +314,44 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return nil
 }
 
+// extractGeminiStreamError inspects a raw SSE JSON payload for a top-level
+// non-empty error object or non-empty error string. Scalar false/true/0, null,
+// arrays, and empty objects {} are explicitly ignored.
+func extractGeminiStreamError(data string) (code string, status int, isErr bool) {
+	errVal := ojson.Get(data, "error")
+	if !errVal.Exists() {
+		return "", 0, false
+	}
+	if errVal.IsObject() {
+		hasNonEmptyField := false
+		errVal.ForEach(func(_, v ojson.Result) bool {
+			if v.Type == ojson.Null {
+				return true
+			}
+			if v.Type == ojson.String && strings.TrimSpace(v.Str) == "" {
+				return true
+			}
+			hasNonEmptyField = true
+			return false
+		})
+		if !hasNonEmptyField {
+			return "", 0, false
+		}
+		code = strings.TrimSpace(errVal.Get("status").String())
+		if code == "" {
+			if codeVal := errVal.Get("code"); codeVal.Exists() && codeVal.Type != ojson.Null {
+				code = strings.TrimSpace(codeVal.String())
+			}
+		}
+		status = int(errVal.Get("code").Int())
+		return code, status, true
+	}
+	if errVal.Type == ojson.String && strings.TrimSpace(errVal.Str) != "" {
+		return "gemini_stream_error", 0, true
+	}
+	return "", 0, false
+}
+
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	var inlineOutput geminiInlineOutput
@@ -334,6 +372,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			info.PerformanceBusinessRejection = true
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
+		}
+		if errCode, errStatus, isErr := extractGeminiStreamError(data); isErr {
+			info.StreamStatus.MarkFailed(errCode, "gemini_stream_error", errStatus)
 		}
 		info.ObserveResponseModel(ojson.Get(data, "modelVersion").Str)
 		for _, candidate := range geminiResponse.Candidates {
@@ -414,8 +455,13 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	finishReason := constant.FinishReasonStop
 	toolCallIndexByChoice := make(map[int]map[string]int)
 	nextToolCallIndexByChoice := make(map[int]int)
+	var upstreamErrorData string
 
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
+		if _, _, isErr := extractGeminiStreamError(data); isErr {
+			upstreamErrorData = data
+			return true
+		}
 		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
 
 		response.Id = id
@@ -501,6 +547,30 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 
 	if err != nil {
 		return usage, err
+	}
+
+	if info.StreamStatus != nil && info.StreamStatus.ResponseFailed() {
+		if upstreamErrorData != "" {
+			if info.RelayFormat == types.RelayFormatClaude {
+				errVal := ojson.Get(upstreamErrorData, "error")
+				errType := strings.TrimSpace(errVal.Get("status").String())
+				if errType == "" {
+					errType = "api_error"
+				}
+				errMsg := strings.TrimSpace(errVal.Get("message").String())
+				if errMsg == "" {
+					errMsg = strings.TrimSpace(errVal.String())
+				}
+				_ = helper.ClaudeData(c, dto.ClaudeResponse{
+					Type:  "error",
+					Error: types.ClaudeError{Type: errType, Message: errMsg},
+				})
+			} else {
+				_ = helper.StringData(c, upstreamErrorData)
+			}
+		}
+		// Skip synthetic finish_reason:"stop", usage, and data: [DONE] after an upstream error frame.
+		return usage, nil
 	}
 
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
