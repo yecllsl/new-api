@@ -98,6 +98,11 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	"sec-websocket-key":        {},
 	"sec-websocket-version":    {},
 	"sec-websocket-extensions": {},
+
+	// Authoritative internal headers managed exclusively by New-API / Nginx P0.
+	"x-litellm-call-id":    {},
+	"x-zz-scope-mode":      {},
+	"x-zz-selection-scope": {},
 }
 
 var headerPassthroughRegexCache sync.Map // map[string]*regexp.Regexp
@@ -356,6 +361,63 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
+func deleteHeaderCaseInsensitive(header http.Header, name string) {
+	if header == nil {
+		return
+	}
+	header.Del(name)
+	for k := range header {
+		if strings.EqualFold(k, name) {
+			delete(header, k)
+		}
+	}
+}
+
+// ApplyZZInternalHeaders enforces authoritative outbound X-ZZ-Scope-Mode,
+// X-ZZ-Selection-Scope passthrough and server-generated x-litellm-call-id
+// AFTER all channel header_override rules so neither client headers nor
+// channel overrides can tamper with them.
+func ApplyZZInternalHeaders(c *gin.Context, info *common.RelayInfo, header http.Header) {
+	if header == nil {
+		return
+	}
+	deleteHeaderCaseInsensitive(header, "X-ZZ-Scope-Mode")
+	deleteHeaderCaseInsensitive(header, "X-ZZ-Selection-Scope")
+	deleteHeaderCaseInsensitive(header, "X-Litellm-Call-Id")
+
+	var scopeMode, selectionScope string
+	if info != nil {
+		scopeMode, selectionScope = info.EffectiveZZScopeHeaders(c)
+	} else if c != nil && c.Request != nil {
+		scopeMode = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Scope-Mode"))
+		selectionScope = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Selection-Scope"))
+	}
+	if scopeMode != "" {
+		header.Set("X-ZZ-Scope-Mode", scopeMode)
+	}
+	if selectionScope != "" {
+		header.Set("X-ZZ-Selection-Scope", selectionScope)
+	}
+
+	var reqID string
+	if c != nil {
+		reqID = strings.TrimSpace(c.GetString(common2.RequestIdKey))
+	}
+	if reqID == "" && info != nil {
+		reqID = strings.TrimSpace(info.RequestId)
+	}
+	if reqID == "" {
+		reqID = common2.NewRequestId()
+	}
+	if c != nil && c.GetString(common2.RequestIdKey) == "" {
+		c.Set(common2.RequestIdKey, reqID)
+	}
+	if info != nil && info.RequestId == "" {
+		info.RequestId = reqID
+	}
+	header.Set("X-Litellm-Call-Id", reqID)
+}
+
 // RequestSigner is an adaptor that signs every upstream request it sends.
 // The request senders call it last, after the header overrides; it may
 // change only the headers and the URL query.
@@ -395,6 +457,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	ApplyZZInternalHeaders(c, info, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
@@ -428,6 +491,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	ApplyZZInternalHeaders(c, info, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
@@ -477,6 +541,7 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		targetHeader.Set(key, value)
 	}
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+	ApplyZZInternalHeaders(c, info, targetHeader)
 	if _, signs := a.(RequestSigner); signs {
 		targetURL, parseErr := url.Parse(fullRequestURL)
 		if parseErr != nil {
@@ -629,6 +694,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	ApplyZZInternalHeaders(c, info, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
