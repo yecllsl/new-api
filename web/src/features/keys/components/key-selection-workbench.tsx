@@ -108,7 +108,7 @@ export interface KeySelectionWorkbenchProps {
   onSelectCard: (cardId: QuickCardId) => void
   onApplyPreset: (option: QuickPresetOption) => void
   onEnterExpert: () => void
-  onSelectStrategyGroup: (groupId: string) => void
+  onSelectStrategyGroup: (groupId: string, qualityGate?: boolean) => void
   onToggleQualityGate: (checked: boolean) => void
   onSelectModality: (modality: KeySelectionModality) => void
   onSelectFamily: (family: KeySelectionFamily) => void
@@ -272,10 +272,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
   }
 
   return (
-    <div
-      data-testid='key-selection-workbench'
-      className='zz-workbench-grid'
-    >
+    <div data-testid='key-selection-workbench' className='zz-workbench-grid'>
       {/* Row 1 (Fixed): Quick Presets + Connected Folder-Tab Tray */}
       <section
         aria-label={t('Quick Entry Presets')}
@@ -292,9 +289,11 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
             <div className='zz-preset-cards-group'>
               {QUICK_ENTRY_CARDS.map((card) => {
                 const isExpanded = selection.activeCardId === card.id
-                const isActive =
-                  isExpanded ||
-                  card.options.some((opt) => opt.id === selection.activeOptionId)
+                const isActive = selection.activeCardId
+                  ? isExpanded
+                  : card.options.some(
+                      (opt) => opt.id === selection.activeOptionId
+                    )
                 return (
                   <button
                     key={card.id}
@@ -361,10 +360,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                   </span>
                   <span className='zz-expert-mode-pill'>
                     {isExpertActive && (
-                      <span
-                        className='zz-expert-live-dot'
-                        aria-hidden='true'
-                      />
+                      <span className='zz-expert-live-dot' aria-hidden='true' />
                     )}
                     {isExpertActive
                       ? t('zz.expertStatusActive')
@@ -548,11 +544,14 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                   data-testid='strategy-groups-grid'
                   className='zz-strategy-grid'
                 >
-                  {visibleGroups.map((group) => {
-                    const isActive = selectedGroup === group.id
+                  {visibleGroups.flatMap((group) => {
+                    const isCost = group.id === 'route-cost'
                     const isComingSoon = group.status === 'coming_soon'
+                    const isActive = isCost
+                      ? selectedGroup === 'route-cost' && !selection.qualityGate
+                      : selectedGroup === group.id
                     const descKey = STRATEGY_DESC_KEYS[group.id]
-                    return (
+                    const card = (
                       <button
                         key={group.id}
                         type='button'
@@ -560,7 +559,9 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                         data-active={isActive ? 'true' : 'false'}
                         aria-pressed={isActive}
                         disabled={isComingSoon}
-                        onClick={() => props.onSelectStrategyGroup(group.id)}
+                        onClick={() =>
+                          props.onSelectStrategyGroup(group.id, false)
+                        }
                         className='zz-strategy-card'
                       >
                         <span className='zz-strategy-card-top'>
@@ -570,7 +571,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                           {isComingSoon && (
                             <Badge
                               variant='outline'
-                              className='h-5 shrink-0 px-1.5 text-[10px]'
+                              className='h-5 shrink-0 px-1.5 text-[10px] whitespace-nowrap'
                             >
                               {t('Coming soon')}
                             </Badge>
@@ -578,7 +579,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                           {!isComingSoon && group.mode === 'direct' && (
                             <Badge
                               variant='secondary'
-                              className='border-primary/40 bg-primary/10 text-primary h-5 shrink-0 px-1.5 text-[10px]'
+                              className='border-primary/40 bg-primary/10 text-primary h-5 shrink-0 px-1.5 text-[10px] whitespace-nowrap'
                             >
                               {t('Direct')}
                             </Badge>
@@ -589,6 +590,33 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                         </span>
                       </button>
                     )
+                    if (!isCost) return [card]
+                    const isQualityActive =
+                      selectedGroup === 'route-cost' && selection.qualityGate
+                    const qualityCard = (
+                      <button
+                        key='quality'
+                        type='button'
+                        data-testid='strategy-group-quality'
+                        data-active={isQualityActive ? 'true' : 'false'}
+                        aria-pressed={isQualityActive}
+                        disabled={isComingSoon}
+                        onClick={() =>
+                          props.onSelectStrategyGroup('route-cost', true)
+                        }
+                        className='zz-strategy-card'
+                      >
+                        <span className='zz-strategy-card-top'>
+                          <span className='zz-strategy-card-title'>
+                            {t('zz.strategyTitleQuality')}
+                          </span>
+                        </span>
+                        <span className='zz-strategy-card-desc'>
+                          {t('zz.strategyDescQuality')}
+                        </span>
+                      </button>
+                    )
+                    return [card, qualityCard]
                   })}
                 </div>
 
@@ -600,21 +628,6 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                     <span>{t('zz.directChannelNotice')}</span>
                   </div>
                 )}
-
-                <div className='mt-1 flex items-center justify-between gap-3'>
-                  <label
-                    htmlFor='quality-gate-switch'
-                    className='text-muted-foreground text-xs leading-snug'
-                  >
-                    {t('zz.qualityGateInline')}
-                  </label>
-                  <Switch
-                    id='quality-gate-switch'
-                    checked={!props.isDirect && selection.qualityGate}
-                    disabled={props.isDirect}
-                    onCheckedChange={props.onToggleQualityGate}
-                  />
-                </div>
               </div>
             </div>
           </div>

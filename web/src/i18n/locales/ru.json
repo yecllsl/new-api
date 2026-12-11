@@ -7946,6 +7946,8 @@
     "zz.claudeCostDesc": "route-cost · приоритет минимальной розничной цены",
     "zz.dshOptionDesc": "Прямой канал Baidu · в обход маршрутизации по стратегиям",
     "zz.strategyDescCost": "Маршрутизация по возрастанию розничной цены",
+    "zz.strategyTitleQuality": "Контроль качества",
+    "zz.strategyDescQuality": "Только проверенные каналы",
     "zz.strategyDescCache": "Оптимизация стоимости с учётом кэша",
     "zz.strategyDescFast": "Скоро",
     "zz.strategyDescBaidu": "Прямая база (в обход маршрутизации)",

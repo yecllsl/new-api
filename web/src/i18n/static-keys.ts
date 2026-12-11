@@ -1014,6 +1014,8 @@ export const STATIC_I18N_KEYS = [
   'zz.claudeCostDesc',
   'zz.dshOptionDesc',
   'zz.strategyDescCost',
+  'zz.strategyTitleQuality',
+  'zz.strategyDescQuality',
   'zz.strategyDescCache',
   'zz.strategyDescFast',
   'zz.strategyDescBaidu',

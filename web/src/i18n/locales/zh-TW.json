@@ -7946,6 +7946,8 @@
     "zz.claudeCostDesc": "route-cost · 全家族最低零售價優先",
     "zz.dshOptionDesc": "百度直連通道 · 旁路策略路由",
     "zz.strategyDescCost": "依零售價由低到高路由",
+    "zz.strategyTitleQuality": "打靶保真",
+    "zz.strategyDescQuality": "僅走降智打靶合格通道",
     "zz.strategyDescCache": "依快取加權成本優先",
     "zz.strategyDescFast": "即將開放",
     "zz.strategyDescBaidu": "直連基線（旁路策略路由）",

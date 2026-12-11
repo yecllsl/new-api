@@ -328,12 +328,16 @@ describe('Key Selection Workbench', () => {
     expect(screen.getByTestId('quick-card-expert')).toBeInTheDocument()
 
     expect(screen.getByTestId('strategy-group-route-cost')).toBeEnabled()
+    expect(screen.getByTestId('strategy-group-quality')).toBeEnabled()
     expect(screen.getByTestId('strategy-group-route-cache')).toBeEnabled()
     expect(screen.getByTestId('strategy-group-route-fast')).toBeDisabled()
     expect(screen.getByTestId('strategy-group-route-fast')).toHaveTextContent(
       '即将开放'
     )
     expect(screen.getByTestId('strategy-group-baidu')).toBeEnabled()
+    expect(
+      screen.queryByRole('switch', { name: /quality_gate/ })
+    ).not.toBeInTheDocument()
 
     expect(workbench.textContent).not.toContain('route-priciest')
     expect(workbench.textContent).not.toContain('quality"')
@@ -407,8 +411,20 @@ describe('Key Selection Workbench', () => {
     expect(screen.getByLabelText('子分类')).toBeDisabled()
     expect(screen.getByLabelText('倍率上限')).toBeDisabled()
     expect(
-      screen.getByRole('switch', { name: /quality_gate/ })
-    ).toHaveAttribute('aria-disabled', 'true')
+      screen.queryByRole('switch', { name: /quality_gate/ })
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId('strategy-group-baidu')).toHaveAttribute(
+      'data-active',
+      'true'
+    )
+    expect(screen.getByTestId('strategy-group-quality')).toHaveAttribute(
+      'data-active',
+      'false'
+    )
+    expect(screen.getByTestId('strategy-group-route-cost')).toHaveAttribute(
+      'data-active',
+      'false'
+    )
     expect(
       screen.getByRole('switch', { name: zh.translation['Unlimited Quota'] })
     ).not.toHaveAttribute('aria-disabled', 'true')
@@ -655,7 +671,9 @@ describe('Key Selection Workbench', () => {
 
     // Initial disabled state (family = all)
     expect(tierTrigger).toBeDisabled()
-    expect(tierTrigger).toHaveTextContent('仅 LLM 的 GPT / Claude / Grok 系列可用')
+    expect(tierTrigger).toHaveTextContent(
+      '仅 LLM 的 GPT / Claude / Grok 系列可用'
+    )
     expect(document.body.textContent).not.toContain('__none__')
 
     // Enabled unselected state (family = GPT)
@@ -726,7 +744,7 @@ describe('Key Selection Workbench', () => {
     )
   })
 
-  test('renders 4 strategy cards in single-row zz-strategy-grid with Chinese business descriptions instead of raw IDs', async () => {
+  test('renders 5 strategy cards in fixed order inside zz-strategy-grid with Chinese business descriptions and no quality_gate switch', async () => {
     setupWorkbenchMocks()
     await renderWorkbenchDrawer()
 
@@ -734,7 +752,17 @@ describe('Key Selection Workbench', () => {
     const grid = screen.getByTestId('strategy-groups-grid')
     expect(grid).toHaveClass('zz-strategy-grid')
 
+    const cards = within(grid).getAllByRole('button')
+    expect(cards.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'strategy-group-route-cost',
+      'strategy-group-quality',
+      'strategy-group-route-cache',
+      'strategy-group-route-fast',
+      'strategy-group-baidu',
+    ])
+
     const costCard = screen.getByTestId('strategy-group-route-cost')
+    const qualityCard = screen.getByTestId('strategy-group-quality')
     const cacheCard = screen.getByTestId('strategy-group-route-cache')
     const fastCard = screen.getByTestId('strategy-group-route-fast')
     const baiduCard = screen.getByTestId('strategy-group-baidu')
@@ -742,6 +770,10 @@ describe('Key Selection Workbench', () => {
     expect(costCard).toHaveTextContent('经济')
     expect(costCard).toHaveTextContent('按零售价从低到高路由')
     expect(costCard.textContent).not.toContain('route-cost')
+
+    expect(qualityCard).toHaveTextContent('打靶保真')
+    expect(qualityCard).toHaveTextContent('仅走降智打靶合格通道')
+    expect(qualityCard.textContent).not.toContain('route-cost')
 
     expect(cacheCard).toHaveTextContent('长任务')
     expect(cacheCard).toHaveTextContent('按缓存加权成本优先')
@@ -754,6 +786,179 @@ describe('Key Selection Workbench', () => {
     expect(baiduCard).toHaveTextContent('百度直连')
     expect(baiduCard).toHaveTextContent('直连基线（旁路策略路由）')
     expect(baiduCard.textContent).not.toContain('baidu')
+
+    expect(
+      screen.queryByRole('switch', { name: /quality_gate/ })
+    ).not.toBeInTheDocument()
+  })
+
+  test('enforces single-select mutual exclusion between 经济 and 打靶保真 and maps to route-cost + quality_gate', async () => {
+    const { previewCalls, createdPayloads } = setupWorkbenchMocks({
+      previewHandler: (payload) => {
+        if (payload.group === 'baidu') return PREVIEW_DIRECT_BAIDU
+        return PREVIEW_AVAILABLE_WITH_PRICE
+      },
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const costCard = screen.getByTestId('strategy-group-route-cost')
+    const qualityCard = screen.getByTestId('strategy-group-quality')
+    const cacheCard = screen.getByTestId('strategy-group-route-cache')
+    const baiduCard = screen.getByTestId('strategy-group-baidu')
+
+    // Initial: 经济 selected (route-cost + quality_gate=false)
+    expect(costCard).toHaveAttribute('data-active', 'true')
+    expect(qualityCard).toHaveAttribute('data-active', 'false')
+
+    // Click 打靶保真 -> group='route-cost', quality_gate=true
+    await user.click(qualityCard)
+    expect(qualityCard).toHaveAttribute('data-active', 'true')
+    expect(costCard).toHaveAttribute('data-active', 'false')
+    expect(cacheCard).toHaveAttribute('data-active', 'false')
+    expect(baiduCard).toHaveAttribute('data-active', 'false')
+    await waitFor(() =>
+      expect(
+        previewCalls.some(
+          (call) => call.group === 'route-cost' && call.quality_gate === true
+        )
+      ).toBe(true)
+    )
+
+    // Click 长任务 -> group='route-cache', quality_gate=false
+    await user.click(cacheCard)
+    expect(cacheCard).toHaveAttribute('data-active', 'true')
+    expect(qualityCard).toHaveAttribute('data-active', 'false')
+    expect(costCard).toHaveAttribute('data-active', 'false')
+    await waitFor(() =>
+      expect(
+        previewCalls.some(
+          (call) => call.group === 'route-cache' && call.quality_gate === false
+        )
+      ).toBe(true)
+    )
+
+    // Quick preset linkage: 高性价比 GPT -> highlights 打靶保真; 最低成本 GPT -> highlights 经济
+    await user.click(screen.getByTestId('quick-card-codex'))
+    await user.click(screen.getByTestId('preset-option-codex-value'))
+    expect(qualityCard).toHaveAttribute('data-active', 'true')
+    expect(costCard).toHaveAttribute('data-active', 'false')
+
+    await user.click(screen.getByTestId('preset-option-codex-cost'))
+    expect(costCard).toHaveAttribute('data-active', 'true')
+    expect(qualityCard).toHaveAttribute('data-active', 'false')
+
+    // Click 打靶保真 and submit -> verifies underlying route-cost + quality_gate: true
+    await user.click(qualityCard)
+    await user.click(
+      screen.getByRole('button', { name: zh.translation['Create API Key'] })
+    )
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.group).toBe('route-cost')
+    expect(createdPayloads[0]?.selection_scope).toMatchObject({
+      mode: 'routed',
+      quality_gate: true,
+    })
+  })
+
+  test('switches highlight from 打靶保真 back to 经济 when clicking Disable Quality Guard in preview panel', async () => {
+    setupWorkbenchMocks({
+      previewHandler: (payload) =>
+        payload.quality_gate
+          ? PREVIEW_UNAVAILABLE_CLIPPED
+          : PREVIEW_AVAILABLE_WITH_PRICE,
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const costCard = screen.getByTestId('strategy-group-route-cost')
+    const qualityCard = screen.getByTestId('strategy-group-quality')
+
+    await user.click(qualityCard)
+    expect(qualityCard).toHaveAttribute('data-active', 'true')
+    expect(costCard).toHaveAttribute('data-active', 'false')
+
+    const hero = screen.getByTestId('rate-hero-box')
+    await waitFor(() =>
+      expect(hero).toHaveAttribute('data-status', 'unavailable')
+    )
+    await user.click(
+      within(hero).getByRole('button', {
+        name: zh.translation['Disable Quality Guard'],
+      })
+    )
+    expect(qualityCard).toHaveAttribute('data-active', 'false')
+    expect(costCard).toHaveAttribute('data-active', 'true')
+    await waitFor(() =>
+      expect(hero).toHaveAttribute('data-status', 'available')
+    )
+  })
+
+  test('highlights at most one top shortcut card when switching from DSH to Codex, Claude, or Expert', async () => {
+    setupWorkbenchMocks({
+      previewHandler: (payload) =>
+        payload.group === 'baidu'
+          ? PREVIEW_DIRECT_BAIDU
+          : PREVIEW_AVAILABLE_WITH_PRICE,
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const codexCard = screen.getByTestId('quick-card-codex')
+    const claudeCard = screen.getByTestId('quick-card-claude')
+    const dshCard = screen.getByTestId('quick-card-dsh')
+    const expertCard = screen.getByTestId('quick-card-expert')
+
+    const expectSingleTopActive = (activeId: string) => {
+      for (const [id, el] of [
+        ['codex', codexCard],
+        ['claude', claudeCard],
+        ['dsh', dshCard],
+        ['expert', expertCard],
+      ] as const) {
+        expect(el).toHaveAttribute(
+          'data-active',
+          id === activeId ? 'true' : 'false'
+        )
+      }
+    }
+
+    // Click DSH -> only DSH highlighted
+    await user.click(dshCard)
+    expectSingleTopActive('dsh')
+    expect(dshCard).toHaveAttribute('data-expanded', 'true')
+
+    // Click Codex -> DSH loses highlight and expanded state; only Codex highlighted
+    await user.click(codexCard)
+    expectSingleTopActive('codex')
+    expect(dshCard).toHaveAttribute('data-expanded', 'false')
+    expect(codexCard).toHaveAttribute('data-expanded', 'true')
+
+    // Click Claude -> only Claude highlighted
+    await user.click(claudeCard)
+    expectSingleTopActive('claude')
+    expect(dshCard).toHaveAttribute('data-expanded', 'false')
+    expect(codexCard).toHaveAttribute('data-expanded', 'false')
+    expect(claudeCard).toHaveAttribute('data-expanded', 'true')
+
+    // Reverse scenario: apply Codex preset -> expand Claude -> only Claude highlighted
+    await user.click(codexCard)
+    await user.click(screen.getByTestId('preset-option-codex-value'))
+    expectSingleTopActive('codex')
+
+    await user.click(claudeCard)
+    expectSingleTopActive('claude')
+    expect(codexCard).toHaveAttribute('data-expanded', 'false')
+
+    // Switch back to DSH then Expert
+    await user.click(dshCard)
+    expectSingleTopActive('dsh')
+    await user.click(expertCard)
+    expectSingleTopActive('expert')
+    expect(dshCard).toHaveAttribute('data-expanded', 'false')
   })
 
   test('renders all 8 modality tabs and all 10 model family pills completely', async () => {

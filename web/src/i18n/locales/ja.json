@@ -7946,6 +7946,8 @@
     "zz.claudeCostDesc": "route-cost・全ファミリー最安小売価格を優先",
     "zz.dshOptionDesc": "Baidu ダイレクトチャネル・ポリシールーティングをバイパス",
     "zz.strategyDescCost": "小売価格の安い順にルーティング",
+    "zz.strategyTitleQuality": "品質ガード",
+    "zz.strategyDescQuality": "劣化検証済みルートのみ",
     "zz.strategyDescCache": "キャッシュ加重コストを優先最適化",
     "zz.strategyDescFast": "近日公開",
     "zz.strategyDescBaidu": "ダイレクト基準（ルーティングをバイパス）",

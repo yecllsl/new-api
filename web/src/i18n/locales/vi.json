@@ -7946,6 +7946,8 @@
     "zz.claudeCostDesc": "route-cost · ưu tiên giá bán lẻ thấp nhất toàn dòng",
     "zz.dshOptionDesc": "Kênh trực tiếp Baidu · bỏ qua định tuyến chiến lược",
     "zz.strategyDescCost": "Định tuyến theo giá bán lẻ tăng dần",
+    "zz.strategyTitleQuality": "Bảo vệ chất lượng",
+    "zz.strategyDescQuality": "Chỉ dùng kênh đã kiểm định",
     "zz.strategyDescCache": "Ưu tiên tối ưu chi phí theo trọng số bộ nhớ đệm",
     "zz.strategyDescFast": "Sắp ra mắt",
     "zz.strategyDescBaidu": "Kênh trực tiếp chuẩn (bỏ qua định tuyến)",

@@ -7946,6 +7946,8 @@
     "zz.claudeCostDesc": "route-cost · lowest retail price first",
     "zz.dshOptionDesc": "Baidu direct channel · bypasses strategy routing",
     "zz.strategyDescCost": "Route by retail price ascending",
+    "zz.strategyTitleQuality": "Quality Guard",
+    "zz.strategyDescQuality": "Verified non-degraded routes only",
     "zz.strategyDescCache": "Optimize cache-weighted cost",
     "zz.strategyDescFast": "Coming soon",
     "zz.strategyDescBaidu": "Direct baseline (bypass routing)",

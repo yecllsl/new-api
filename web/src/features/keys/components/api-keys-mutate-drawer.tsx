@@ -567,7 +567,7 @@ export function ApiKeysMutateDrawer({
   }, [])
 
   const handleSelectStrategyGroup = useCallback(
-    (groupId: string) => {
+    (groupId: string, qualityGate = false) => {
       const nextIsDirect = isDirectCapabilityGroup(
         groupId,
         capabilities?.groups
@@ -599,9 +599,10 @@ export function ApiKeysMutateDrawer({
       }
 
       setSelection((prev) => {
-        const matched = syncPresetForNext(groupId, prev)
+        const next = { ...prev, qualityGate }
+        const matched = syncPresetForNext(groupId, next)
         return {
-          ...prev,
+          ...next,
           activeCardId: matched?.cardId ?? null,
           activeOptionId: matched?.id ?? null,
         }
@@ -963,7 +964,9 @@ export function ApiKeysMutateDrawer({
           <SheetTitle>
             {isUpdate ? t('Update API Key') : t('Create API Key')}
           </SheetTitle>
-          <SheetDescription className={workbenchEnabled ? 'sr-only' : undefined}>
+          <SheetDescription
+            className={workbenchEnabled ? 'sr-only' : undefined}
+          >
             {isUpdate
               ? t('Update the API key by providing necessary info.')
               : t('Add a new API key by providing necessary info.')}

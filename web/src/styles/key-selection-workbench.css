@@ -374,7 +374,8 @@ For commercial licensing, please contact support@quantumnous.com
 
 .zz-quick-card:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--zz-gold) 50%, var(--zz-line));
-  box-shadow: 0 6px 16px -10px color-mix(in srgb, var(--zz-gold) 28%, transparent);
+  box-shadow: 0 6px 16px -10px
+    color-mix(in srgb, var(--zz-gold) 28%, transparent);
 }
 
 .zz-quick-card[data-active='true'] {
@@ -683,7 +684,8 @@ For commercial licensing, please contact support@quantumnous.com
 .zz-quick-option-btn[data-active='true'] {
   border: 2px solid var(--zz-gold);
   background: var(--zz-surface);
-  box-shadow: 0 4px 12px -6px color-mix(in srgb, var(--zz-gold) 40%, transparent);
+  box-shadow: 0 4px 12px -6px
+    color-mix(in srgb, var(--zz-gold) 40%, transparent);
 }
 
 .zz-quick-option-btn:disabled {
@@ -710,11 +712,11 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 /* ==========================================================================
-   Routing Strategy 4-Card Row (Requirements 3 & 5)
+   Routing Strategy 5-Card Row (Requirements 3 & 5)
    ========================================================================== */
 .zz-strategy-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -723,12 +725,13 @@ For commercial licensing, please contact support@quantumnous.com
   border: 1.5px solid var(--zz-line);
   background: var(--zz-surface);
   color: var(--zz-ink);
-  padding: 9px 10px;
+  padding: 8px 9px;
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
+  height: 100%;
   cursor: pointer;
   transition:
     border-color 140ms ease,
@@ -756,7 +759,9 @@ For commercial licensing, please contact support@quantumnous.com
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  flex-wrap: wrap;
+  row-gap: 3px;
+  column-gap: 4px;
 }
 
 .zz-strategy-card-title {
@@ -764,6 +769,8 @@ For commercial licensing, please contact support@quantumnous.com
   font-weight: 700;
   line-height: 1.2;
   color: var(--zz-ink);
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 .zz-strategy-card-desc {
@@ -888,7 +895,8 @@ For commercial licensing, please contact support@quantumnous.com
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 10px 26px -14px color-mix(in srgb, var(--zz-gold) 45%, transparent);
+  box-shadow: 0 10px 26px -14px
+    color-mix(in srgb, var(--zz-gold) 45%, transparent);
   transition:
     border-color 180ms ease,
     background 180ms ease;
@@ -905,7 +913,8 @@ For commercial licensing, please contact support@quantumnous.com
     color-mix(in srgb, var(--zz-warning) 13%, var(--zz-surface)),
     var(--zz-surface)
   );
-  box-shadow: 0 10px 26px -14px color-mix(in srgb, var(--zz-warning) 45%, transparent);
+  box-shadow: 0 10px 26px -14px
+    color-mix(in srgb, var(--zz-warning) 45%, transparent);
 }
 
 .zz-rate-hero[data-status='unavailable'] {
@@ -915,7 +924,8 @@ For commercial licensing, please contact support@quantumnous.com
     color-mix(in srgb, var(--zz-seal) 12%, var(--zz-surface)),
     var(--zz-surface)
   );
-  box-shadow: 0 10px 26px -14px color-mix(in srgb, var(--zz-seal) 45%, transparent);
+  box-shadow: 0 10px 26px -14px
+    color-mix(in srgb, var(--zz-seal) 45%, transparent);
 }
 
 .zz-price-mode-toggle {
@@ -1105,7 +1115,7 @@ For commercial licensing, please contact support@quantumnous.com
   }
 
   .zz-strategy-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
@@ -1149,5 +1159,11 @@ For commercial licensing, please contact support@quantumnous.com
   .zz-preset-cards-group,
   .zz-quick-options-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 620px) {
+  .zz-strategy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

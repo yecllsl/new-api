@@ -7946,6 +7946,8 @@
     "zz.claudeCostDesc": "route-cost · tarif détail le plus bas en priorité",
     "zz.dshOptionDesc": "Canal direct Baidu · contourne le routage par stratégie",
     "zz.strategyDescCost": "Router par prix de détail croissant",
+    "zz.strategyTitleQuality": "Qualité",
+    "zz.strategyDescQuality": "Routes vérifiées sans dégradation",
     "zz.strategyDescCache": "Optimiser le coût pondéré par le cache",
     "zz.strategyDescFast": "Bientôt disponible",
     "zz.strategyDescBaidu": "Ligne directe (contourne le routage)",
