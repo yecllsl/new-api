@@ -50,14 +50,14 @@ export const MODALITY_OPTIONS: ReadonlyArray<{
   id: KeySelectionModality
   labelKey: string
 }> = [
-  { id: 'all', labelKey: 'All' },
-  { id: 'llm', labelKey: 'LLM' },
-  { id: 'image', labelKey: 'Image' },
-  { id: 'video', labelKey: 'Video' },
-  { id: 'audio', labelKey: 'Audio · Realtime' },
-  { id: 'embedding', labelKey: 'Embedding' },
-  { id: 'rerank', labelKey: 'Rerank' },
-  { id: 'other', labelKey: 'Other' },
+  { id: 'all', labelKey: 'zz.modality.all' },
+  { id: 'llm', labelKey: 'zz.modality.llm' },
+  { id: 'image', labelKey: 'zz.modality.image' },
+  { id: 'video', labelKey: 'zz.modality.video' },
+  { id: 'audio', labelKey: 'zz.modality.audio' },
+  { id: 'embedding', labelKey: 'zz.modality.embedding' },
+  { id: 'rerank', labelKey: 'zz.modality.rerank' },
+  { id: 'other', labelKey: 'zz.modality.other' },
 ]
 
 export const KEY_SELECTION_FAMILIES = [
@@ -86,7 +86,7 @@ export const FAMILY_OPTIONS: ReadonlyArray<{
   { id: 'deepseek', labelKey: 'DeepSeek' },
   { id: 'kimi', labelKey: 'Kimi' },
   { id: 'qwen', labelKey: 'Qwen' },
-  { id: 'other', labelKey: 'Other' },
+  { id: 'other', labelKey: 'zz.family.other' },
 ]
 
 export const TIER_FAMILIES = [
@@ -288,6 +288,13 @@ export interface QuickEntryCard {
   options: readonly QuickPresetOption[]
 }
 
+export const STRATEGY_DESC_KEYS: Readonly<Record<string, string>> = {
+  'route-cost': 'zz.strategyDescCost',
+  'route-cache': 'zz.strategyDescCache',
+  'route-fast': 'zz.strategyDescFast',
+  baidu: 'zz.strategyDescBaidu',
+}
+
 export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
   {
     id: 'codex',
@@ -298,8 +305,8 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
       {
         id: 'codex-value',
         cardId: 'codex',
-        labelKey: 'Best Value',
-        subtitleKey: 'Cost-first routing + anti-downgrade guard',
+        labelKey: 'zz.codexValueTitle',
+        subtitleKey: 'zz.codexValueDesc',
         autoPrefix: 'codex-value',
         group: 'route-cost',
         mode: 'routed',
@@ -314,8 +321,8 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
       {
         id: 'codex-quality',
         cardId: 'codex',
-        labelKey: 'High Quality',
-        subtitleKey: 'Fullblood tier + anti-downgrade guard',
+        labelKey: 'zz.codexQualityTitle',
+        subtitleKey: 'zz.codexQualityDesc',
         autoPrefix: 'codex-fullblood',
         group: 'route-cost',
         mode: 'routed',
@@ -330,8 +337,8 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
       {
         id: 'codex-cost',
         cardId: 'codex',
-        labelKey: 'Lowest Cost',
-        subtitleKey: 'Lowest retail multiplier across GPT family',
+        labelKey: 'zz.codexCostTitle',
+        subtitleKey: 'zz.codexCostDesc',
         autoPrefix: 'codex-cost',
         group: 'route-cost',
         mode: 'routed',
@@ -354,8 +361,8 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
       {
         id: 'claude-value',
         cardId: 'claude',
-        labelKey: 'Best Value',
-        subtitleKey: 'Cost-first routing + anti-downgrade guard',
+        labelKey: 'zz.claudeValueTitle',
+        subtitleKey: 'zz.claudeValueDesc',
         autoPrefix: 'claude-value',
         group: 'route-cost',
         mode: 'routed',
@@ -370,8 +377,8 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
       {
         id: 'claude-quality',
         cardId: 'claude',
-        labelKey: 'High Quality',
-        subtitleKey: 'CC Max fullblood tier + anti-downgrade guard',
+        labelKey: 'zz.claudeQualityTitle',
+        subtitleKey: 'zz.claudeQualityDesc',
         autoPrefix: 'claude-max',
         group: 'route-cost',
         mode: 'routed',
@@ -386,8 +393,8 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
       {
         id: 'claude-cost',
         cardId: 'claude',
-        labelKey: 'Lowest Cost',
-        subtitleKey: 'Lowest retail multiplier across Claude family',
+        labelKey: 'zz.claudeCostTitle',
+        subtitleKey: 'zz.claudeCostDesc',
         autoPrefix: 'claude-cost',
         group: 'route-cost',
         mode: 'routed',
@@ -411,7 +418,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         id: 'dsh-deepseek',
         cardId: 'dsh',
         labelKey: 'DeepSeek Latest',
-        subtitleKey: 'Direct channel · bypasses policy routing',
+        subtitleKey: 'zz.dshOptionDesc',
         autoPrefix: 'dsh-deepseek',
         group: 'baidu',
         mode: 'direct',
@@ -699,6 +706,19 @@ export function convertOfficialPriceRange(
       officialPrice.output_usd * lowRate,
       officialPrice.output_usd * highRate
     ),
+  }
+}
+
+export function convertOfficialPriceAtRate(
+  officialPrice: OfficialPricePer1M | null | undefined,
+  rate: number | null
+): { inputPrice: string; outputPrice: string } | null {
+  if (!officialPrice || rate == null || !Number.isFinite(rate) || rate <= 0) {
+    return null
+  }
+  return {
+    inputPrice: formatUsdPrice(officialPrice.input_usd * rate),
+    outputPrice: formatUsdPrice(officialPrice.output_usd * rate),
   }
 }
 

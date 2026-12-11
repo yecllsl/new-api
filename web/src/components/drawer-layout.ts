@@ -29,7 +29,25 @@ export const sideDrawerContentClassName = (className?: string) =>
 
 export const sideWorkbenchContentClassName = (className?: string) =>
   sideDrawerContentClassName(
-    cn('max-w-none sm:!max-w-[min(88vw,1320px)]', className)
+    cn(
+      'w-full max-w-none sm:!max-w-none min-[981px]:!w-[min(88vw,1320px)] min-[981px]:!max-w-[min(88vw,1320px)]',
+      className
+    )
+  )
+
+export const sideWorkbenchHeaderClassName = (className?: string) =>
+  cn(
+    'border-border/70 bg-background/95 shrink-0 border-b px-4 py-2.5 text-start backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6 sm:py-2.5',
+    className
+  )
+
+export const sideWorkbenchFormClassName = (className?: string) =>
+  cn('flex min-h-0 flex-1 flex-col overflow-hidden p-0', className)
+
+export const sideWorkbenchFooterClassName = (className?: string) =>
+  cn(
+    'border-border/70 bg-background/95 grid shrink-0 grid-cols-2 gap-2 border-t px-4 py-2.5 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:flex sm:flex-row sm:justify-end sm:px-6 sm:py-2.5',
+    className
   )
 
 export const sideDrawerHeaderClassName = (className?: string) =>

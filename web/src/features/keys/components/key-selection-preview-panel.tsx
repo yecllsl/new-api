@@ -28,9 +28,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
 
 import {
+  convertOfficialPriceAtRate,
   convertOfficialPriceRange,
   FAMILY_OPTIONS,
   formatPreviewBand,
@@ -97,7 +97,7 @@ function getStatusBadgeMeta(
   }
   return {
     variant: 'destructive',
-    label: t('Unavailable'),
+    label: t('zz.previewUnavailableBadge'),
     className: '',
   }
 }
@@ -133,7 +133,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
     ? t('Fixed by direct channel')
     : t(familyLabelKey)
 
-  let tierText = t('Unlimited')
+  let tierText = t('zz.scopeUnlimited')
   if (props.isDirect) {
     tierText = t('Not applicable')
   } else if (!props.tierCalibrationReady) {
@@ -142,11 +142,25 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
     tierText = props.displayTier
   }
 
-  let rateLimitText = t('Unlimited')
+  const trimmedMaxRate = props.maxRate.trim()
+  const parsedMaxRate =
+    trimmedMaxRate === '' ? null : Number.parseFloat(trimmedMaxRate)
+  const priceCap =
+    props.priceMode && !props.isDirect && parsedMaxRate != null
+      ? convertOfficialPriceAtRate(
+          preview?.official_price_per_1m,
+          parsedMaxRate
+        )
+      : null
+
+  const showPriceCapLabel = Boolean(priceCap)
+  let rateLimitText = t('zz.scopeUnlimited')
   if (props.isDirect) {
     rateLimitText = t('Not applicable')
-  } else if (props.maxRate.trim()) {
-    rateLimitText = `≤ ${props.maxRate.trim()}x`
+  } else if (trimmedMaxRate) {
+    rateLimitText = priceCap
+      ? `≤ ${priceCap.inputPrice} / ${priceCap.outputPrice}`
+      : `≤ ${trimmedMaxRate}x`
   }
 
   let coverageText = t('Dynamic scope matching')
@@ -169,6 +183,10 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
   const showSwitchCost =
     !props.isDirect && props.canSwitchRouteCost && props.group !== 'route-cost'
 
+  const sampleModelItems = Object.fromEntries(
+    props.sampleModelOptions.map((modelId) => [modelId, modelId])
+  )
+
   const renderMainMetric = () => {
     if (props.isPreviewLoading && !preview) {
       return (
@@ -186,8 +204,8 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
     if (!preview || preview.status === 'unavailable' || !band) {
       return (
         <div className='space-y-1'>
-          <div className='text-destructive text-2xl font-bold tracking-tight'>
-            {t('Unavailable')}
+          <div className='text-destructive font-mono text-[30px] leading-tight font-extrabold tracking-tight'>
+            {t('zz.previewUnavailableHero')}
           </div>
           <p className='text-muted-foreground text-xs'>
             {t('No matching candidates under current filters')}
@@ -201,19 +219,19 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
         return (
           <div className='space-y-2'>
             <div className='grid grid-cols-2 gap-2'>
-              <div className='bg-muted/50 rounded-lg border px-3 py-2'>
+              <div className='bg-card border-border rounded-lg border px-3 py-2.5'>
                 <div className='text-muted-foreground text-[11px]'>
                   {t('Input / 1M tokens')}
                 </div>
-                <div className='font-mono text-sm font-semibold tabular-nums'>
+                <div className='mt-0.5 font-mono text-lg leading-tight font-extrabold tabular-nums'>
                   {priceView.inputRange}
                 </div>
               </div>
-              <div className='bg-muted/50 rounded-lg border px-3 py-2'>
+              <div className='bg-card border-border rounded-lg border px-3 py-2.5'>
                 <div className='text-muted-foreground text-[11px]'>
                   {t('Output / 1M tokens')}
                 </div>
-                <div className='font-mono text-sm font-semibold tabular-nums'>
+                <div className='mt-0.5 font-mono text-lg leading-tight font-extrabold tabular-nums'>
                   {priceView.outputRange}
                 </div>
               </div>
@@ -230,7 +248,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
         <div className='space-y-1'>
           <div
             data-testid='price-unavailable-text'
-            className='text-xl font-bold tracking-tight'
+            className='text-2xl leading-tight font-extrabold tracking-tight'
           >
             {t('Unable to convert')}
           </div>
@@ -247,7 +265,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
         <div className='flex flex-wrap items-baseline gap-2'>
           <span
             data-testid='retail-rate-band'
-            className='font-mono text-2xl font-bold tracking-tight tabular-nums'
+            className='font-mono text-[30px] leading-tight font-extrabold tracking-tight tabular-nums'
           >
             {band.text}
           </span>
@@ -272,32 +290,32 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
   return (
     <aside
       aria-label={t('Live Retail Rate Preview')}
-      className='flex flex-col gap-4'
+      className='zz-preview-col'
     >
       <div
         data-testid='rate-hero-box'
         data-status={status ?? 'loading'}
-        className='zz-rate-hero space-y-3 rounded-xl border p-4 shadow-xs'
+        className='zz-rate-hero'
       >
         <div className='flex items-center justify-between gap-2'>
-          <div className='flex items-center gap-2'>
+          <div className='flex items-center gap-1.5'>
             <Sparkles className='text-primary size-4' aria-hidden='true' />
-            <span className='text-sm font-semibold'>
+            <span className='text-muted-foreground text-xs font-semibold tracking-wide'>
               {props.priceMode
                 ? t('Estimated Price')
                 : t('Estimated Retail Rate')}
             </span>
           </div>
-          <Button
+          <button
             type='button'
-            variant='outline'
-            size='sm'
-            className='h-7 px-2.5 text-xs'
+            className='zz-price-mode-toggle'
             onClick={props.onTogglePriceMode}
           >
-            <RefreshCw className='mr-1 size-3' aria-hidden='true' />
-            {props.priceMode ? t('Switch to rate') : t('Switch to price')}
-          </Button>
+            <RefreshCw className='size-3' aria-hidden='true' />
+            <span>
+              {props.priceMode ? t('Switch to rate') : t('Switch to price')}
+            </span>
+          </button>
         </div>
 
         {preview && (
@@ -306,6 +324,10 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
               variant={statusMeta.variant}
               className={statusMeta.className}
             >
+              <span
+                className='size-1.5 shrink-0 rounded-full bg-current'
+                aria-hidden='true'
+              />
               {statusMeta.label}
             </Badge>
             {props.isPreviewLoading && (
@@ -318,13 +340,14 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
 
         {renderMainMetric()}
 
-        <div className='border-border/60 space-y-2 border-t pt-3'>
+        <div className='zz-ref-model-bar'>
           <div className='flex items-center justify-between gap-2'>
-            <span className='text-muted-foreground text-xs font-medium'>
-              {t('Preview Model')}
+            <span className='text-xs font-semibold'>
+              {t('zz.refModelLabel')}
             </span>
             <Select
               value={props.sampleModel}
+              items={sampleModelItems}
               onValueChange={(value) => {
                 if (value) props.onSampleModelChange(value)
               }}
@@ -332,9 +355,9 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
               <SelectTrigger
                 aria-label={t('Preview Model')}
                 size='sm'
-                className='h-7 max-w-[190px] font-mono text-xs'
+                className='bg-card h-7 max-w-[190px] font-mono text-xs'
               >
-                <SelectValue />
+                <SelectValue>{props.sampleModel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 {props.sampleModelOptions.map((modelId) => (
@@ -350,21 +373,16 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
             </Select>
           </div>
           <div className='flex flex-wrap gap-1.5'>
-            {props.sampleModelOptions.slice(0, 4).map((modelId) => (
-              <Button
+            {props.sampleModelOptions.slice(0, 6).map((modelId) => (
+              <button
                 key={modelId}
                 type='button'
-                variant={props.sampleModel === modelId ? 'secondary' : 'ghost'}
-                size='sm'
-                className={cn(
-                  'h-6 rounded-full px-2 font-mono text-[11px]',
-                  props.sampleModel === modelId &&
-                    'border-primary/40 border font-semibold'
-                )}
+                data-active={props.sampleModel === modelId ? 'true' : 'false'}
+                className='zz-ref-model-pill'
                 onClick={() => props.onSampleModelChange(modelId)}
               >
                 {modelId}
-              </Button>
+              </button>
             ))}
           </div>
         </div>
@@ -513,7 +531,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
         className='zz-workbench-card space-y-3 rounded-xl border p-4 text-xs shadow-xs'
       >
         <div className='flex items-center justify-between gap-2'>
-          <span className='text-sm font-semibold'>
+          <span className='text-muted-foreground text-xs font-semibold tracking-wide'>
             {t('Effective Scope Summary')}
           </span>
           <Badge variant='outline' className='font-mono'>
@@ -522,21 +540,35 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
         </div>
 
         <dl className='grid grid-cols-2 gap-2.5'>
-          <div>
-            <dt className='text-muted-foreground'>{t('Modality')}</dt>
-            <dd className='mt-0.5 font-medium'>{modalityText}</dd>
+          <div className='min-w-0'>
+            <dt className='text-muted-foreground text-[11px]'>
+              {t('Modality')}
+            </dt>
+            <dd className='mt-0.5 truncate font-semibold'>{modalityText}</dd>
           </div>
-          <div>
-            <dt className='text-muted-foreground'>{t('Model Family')}</dt>
-            <dd className='mt-0.5 font-medium'>{familyText}</dd>
+          <div className='min-w-0'>
+            <dt className='text-muted-foreground text-[11px]'>
+              {t('Model Family')}
+            </dt>
+            <dd className='mt-0.5 truncate font-semibold'>{familyText}</dd>
           </div>
-          <div>
-            <dt className='text-muted-foreground'>{t('Display Tier')}</dt>
-            <dd className='mt-0.5 font-mono font-medium'>{tierText}</dd>
+          <div className='min-w-0'>
+            <dt className='text-muted-foreground text-[11px]'>
+              {t('Display Tier')}
+            </dt>
+            <dd className='mt-0.5 truncate font-mono font-semibold'>
+              {tierText}
+            </dd>
           </div>
-          <div>
-            <dt className='text-muted-foreground'>{t('Max Retail Rate')}</dt>
-            <dd className='mt-0.5 font-mono font-medium'>{rateLimitText}</dd>
+          <div className='min-w-0'>
+            <dt className='text-muted-foreground text-[11px]'>
+              {showPriceCapLabel
+                ? t('zz.priceCapLabel')
+                : t('Max Retail Rate')}
+            </dt>
+            <dd className='mt-0.5 truncate font-mono font-semibold'>
+              {rateLimitText}
+            </dd>
           </div>
         </dl>
 

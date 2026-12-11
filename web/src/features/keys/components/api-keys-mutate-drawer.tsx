@@ -34,6 +34,9 @@ import {
   sideDrawerHeaderClassName,
   sideDrawerSwitchItemClassName,
   sideWorkbenchContentClassName,
+  sideWorkbenchFooterClassName,
+  sideWorkbenchFormClassName,
+  sideWorkbenchHeaderClassName,
 } from '@/components/drawer-layout'
 import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
@@ -950,11 +953,17 @@ export function ApiKeysMutateDrawer({
             : sideDrawerContentClassName('max-w-none sm:!max-w-[620px]')
         }
       >
-        <SheetHeader className={sideDrawerHeaderClassName()}>
+        <SheetHeader
+          className={
+            workbenchEnabled
+              ? sideWorkbenchHeaderClassName()
+              : sideDrawerHeaderClassName()
+          }
+        >
           <SheetTitle>
             {isUpdate ? t('Update API Key') : t('Create API Key')}
           </SheetTitle>
-          <SheetDescription>
+          <SheetDescription className={workbenchEnabled ? 'sr-only' : undefined}>
             {isUpdate
               ? t('Update the API key by providing necessary info.')
               : t('Add a new API key by providing necessary info.')}
@@ -966,7 +975,11 @@ export function ApiKeysMutateDrawer({
             onSubmit={form.handleSubmit(onSubmit, onInvalid)}
             aria-busy={!isFormInitialized}
             inert={!isFormInitialized || isSubmitting ? true : undefined}
-            className={sideDrawerFormClassName('gap-5')}
+            className={
+              workbenchEnabled
+                ? sideWorkbenchFormClassName()
+                : sideDrawerFormClassName('gap-5')
+            }
           >
             {workbenchEnabled && capabilities ? (
               <KeySelectionWorkbench
@@ -1400,7 +1413,13 @@ export function ApiKeysMutateDrawer({
             )}
           </form>
         </Form>
-        <SheetFooter className={sideDrawerFooterClassName()}>
+        <SheetFooter
+          className={
+            workbenchEnabled
+              ? sideWorkbenchFooterClassName()
+              : sideDrawerFooterClassName()
+          }
+        >
           <SheetClose
             render={<Button variant='outline' className='w-full sm:w-auto' />}
           >

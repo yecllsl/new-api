@@ -479,7 +479,9 @@ describe('Key Selection Workbench', () => {
     )
 
     // Switching modality resets family to all and clears display_tier
-    await user.click(screen.getByRole('tab', { name: zh.translation['Image'] }))
+    await user.click(
+      screen.getByRole('tab', { name: zh.translation['zz.modality.image'] })
+    )
     expect(screen.getByRole('button', { name: '全部系列' })).toHaveAttribute(
       'aria-pressed',
       'true'
@@ -641,5 +643,153 @@ describe('Key Selection Workbench', () => {
     expect(summary).toHaveTextContent('gpt-fullblood')
     expect(summary).toHaveTextContent('≤0.50x')
     expect(summary).toHaveTextContent('quality-gate')
+  })
+
+  test('never renders raw __none__ sentinel in Display Tier trigger across disabled, unselected, gated, and direct states', async () => {
+    setupWorkbenchMocks()
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const tierTrigger = screen.getByLabelText('子分类')
+
+    // Initial disabled state (family = all)
+    expect(tierTrigger).toBeDisabled()
+    expect(tierTrigger).toHaveTextContent('仅 LLM 的 GPT / Claude / Grok 系列可用')
+    expect(document.body.textContent).not.toContain('__none__')
+
+    // Enabled unselected state (family = GPT)
+    await user.click(screen.getByRole('button', { name: 'GPT' }))
+    expect(tierTrigger).toBeEnabled()
+    expect(tierTrigger).toHaveTextContent('不限子分类')
+    expect(document.body.textContent).not.toContain('__none__')
+
+    // Direct mode disabled state (DSH)
+    await user.click(screen.getByTestId('quick-card-dsh'))
+    expect(tierTrigger).toBeDisabled()
+    expect(tierTrigger).toHaveTextContent('直连模式不适用')
+    expect(document.body.textContent).not.toContain('__none__')
+  })
+
+  test('marks connected folder-tab contour on Codex, Claude, and DSH and renders full preset options', async () => {
+    setupWorkbenchMocks({
+      previewHandler: (payload) =>
+        payload.group === 'baidu'
+          ? PREVIEW_DIRECT_BAIDU
+          : PREVIEW_AVAILABLE_WITH_PRICE,
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const codexCard = screen.getByTestId('quick-card-codex')
+    const claudeCard = screen.getByTestId('quick-card-claude')
+    const dshCard = screen.getByTestId('quick-card-dsh')
+
+    expect(codexCard).toHaveTextContent('3 选项')
+    expect(claudeCard).toHaveTextContent('3 选项')
+
+    // Expand Codex
+    await user.click(codexCard)
+    expect(codexCard).toHaveAttribute('data-expanded', 'true')
+    const codexTray = screen.getByTestId('preset-options-codex')
+    expect(codexTray).toHaveAttribute('data-owner', 'codex')
+    expect(codexTray).toHaveTextContent(
+      zh.translation['zz.presetTrayHeaderCodex']
+    )
+    expect(codexTray).toHaveTextContent('高性价比 GPT')
+    expect(codexTray).toHaveTextContent('高质量 GPT')
+    expect(codexTray).toHaveTextContent('最低成本 GPT')
+
+    // Expand Claude
+    await user.click(claudeCard)
+    expect(claudeCard).toHaveAttribute('data-expanded', 'true')
+    expect(codexCard).toHaveAttribute('data-expanded', 'false')
+    const claudeTray = screen.getByTestId('preset-options-claude')
+    expect(claudeTray).toHaveAttribute('data-owner', 'claude')
+    expect(claudeTray).toHaveTextContent(
+      zh.translation['zz.presetTrayHeaderClaude']
+    )
+    expect(claudeTray).toHaveTextContent('高性价比 Claude')
+    expect(claudeTray).toHaveTextContent('高质量 Claude')
+    expect(claudeTray).toHaveTextContent('最低成本 Claude')
+
+    // Click DSH -> expands single-column panel and applies direct mode
+    await user.click(dshCard)
+    expect(dshCard).toHaveAttribute('data-expanded', 'true')
+    const dshTray = screen.getByTestId('preset-options-dsh')
+    expect(dshTray).toHaveAttribute('data-owner', 'dsh')
+    expect(dshTray).toHaveTextContent('DeepSeek 最新版')
+    expect(dshTray).toHaveTextContent('百度直连通道 · 旁路策略路由')
+    expect(screen.getByTestId('direct-channel-notice')).toHaveTextContent(
+      zh.translation['zz.directChannelNotice']
+    )
+  })
+
+  test('renders 4 strategy cards in single-row zz-strategy-grid with Chinese business descriptions instead of raw IDs', async () => {
+    setupWorkbenchMocks()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    const grid = screen.getByTestId('strategy-groups-grid')
+    expect(grid).toHaveClass('zz-strategy-grid')
+
+    const costCard = screen.getByTestId('strategy-group-route-cost')
+    const cacheCard = screen.getByTestId('strategy-group-route-cache')
+    const fastCard = screen.getByTestId('strategy-group-route-fast')
+    const baiduCard = screen.getByTestId('strategy-group-baidu')
+
+    expect(costCard).toHaveTextContent('经济')
+    expect(costCard).toHaveTextContent('按零售价从低到高路由')
+    expect(costCard.textContent).not.toContain('route-cost')
+
+    expect(cacheCard).toHaveTextContent('长任务')
+    expect(cacheCard).toHaveTextContent('按缓存加权成本优先')
+    expect(cacheCard.textContent).not.toContain('route-cache')
+
+    expect(fastCard).toHaveTextContent('极速')
+    expect(fastCard).toHaveTextContent('即将开放')
+    expect(fastCard.textContent).not.toContain('route-fast')
+
+    expect(baiduCard).toHaveTextContent('百度直连')
+    expect(baiduCard).toHaveTextContent('直连基线（旁路策略路由）')
+    expect(baiduCard.textContent).not.toContain('baidu')
+  })
+
+  test('renders all 8 modality tabs and all 10 model family pills completely', async () => {
+    setupWorkbenchMocks()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+
+    const modalityTablist = screen.getByRole('tablist', { name: '模态' })
+    const modalityTabs = within(modalityTablist).getAllByRole('tab')
+    expect(modalityTabs.map((el) => el.textContent)).toEqual([
+      '全部',
+      'LLM',
+      '生图',
+      '生视频',
+      '语音·实时',
+      'Embedding',
+      'Rerank',
+      '其它',
+    ])
+
+    for (const familyLabel of [
+      '全部系列',
+      'GPT',
+      'Claude',
+      'Gemini',
+      'Grok',
+      'GLM',
+      'DeepSeek',
+      'Kimi',
+      'Qwen',
+      'Other',
+    ]) {
+      expect(
+        screen.getByRole('button', { name: familyLabel })
+      ).toBeInTheDocument()
+    }
   })
 })
