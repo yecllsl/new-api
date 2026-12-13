@@ -31,11 +31,14 @@ const (
 	DefaultBillingWaitTimeoutMs  = 1500
 	MinBillingWaitTimeoutMs      = 1000
 	MaxBillingWaitTimeoutMs      = 2000
+	DefaultFailoverFailWaitMs    = 250
+	MaxFailoverFailWaitMs        = 350
 	DisconnectGraceMaxMs         = 1000
 	DefaultRetailMarkup          = 1.1
 	BillingPendingTTL            = 24 * time.Hour
 	BillingPendingMaxAge         = 2 * time.Hour
 	BillingCompensateIntervalSec = 5
+	FailoverBillingModeUserPays  = "user_pays_cumulative"
 )
 
 var (
@@ -55,10 +58,17 @@ var (
 		"producer_version",
 	}
 
+	billingEvidenceOptionalFields = map[string]struct{}{
+		"failover_billing_mode":   {},
+		"attempt_count":           {},
+		"attempt_costs_breakdown": {},
+	}
+
 	billingPriceSources = map[string]struct{}{
 		"provider_reported":       {},
 		"litellm_cost_map":        {},
 		"custom_deployment_price": {},
+		"estimated_partial":       {},
 		"unknown":                 {},
 	}
 
@@ -177,6 +187,25 @@ func GetDisconnectGraceTimeout() time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+// GetFailoverFailureWaitTimeout returns the bounded wait duration used on
+// failed streams only when the Redis billing key is missing (default 250ms,
+// clamped to [0ms, 350ms]).
+func GetFailoverFailureWaitTimeout() time.Duration {
+	ms := DefaultFailoverFailWaitMs
+	if raw := strings.TrimSpace(os.Getenv("ZZ_FAILOVER_FAIL_BILLING_WAIT_MS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil {
+			ms = parsed
+		}
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	if ms > MaxFailoverFailWaitMs {
+		ms = MaxFailoverFailWaitMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // GetDefaultRetailMarkup returns the default retail markup (reading
 // ZZ_RETAIL_MARKUP first, then ZZ_DEFAULT_RETAIL_MARKUP, then
 // GATEWAY_SYNC_UPSTREAM_MARKUP, falling back to 1.1).
@@ -194,20 +223,23 @@ func GetDefaultRetailMarkup() float64 {
 // BillingEvidence represents the strict 13-field versioned 1R-Full billing
 // evidence contract emitted by LiteLLM into Redis.
 type BillingEvidence struct {
-	SchemaVersion   string          `json:"schema_version"`
-	EventID         string          `json:"event_id"`
-	NewAPIRequestID string          `json:"newapi_request_id"`
-	LiteLLMCallID   string          `json:"litellm_call_id"`
-	FinalModelID    string          `json:"final_model_id"`
-	AttemptID       string          `json:"attempt_id"`
-	CostAmount      string          `json:"cost_amount"`
-	Currency        string          `json:"currency"`
-	CostFinalized   bool            `json:"cost_finalized"`
-	PriceSource     string          `json:"price_source"`
-	Usage           map[string]any  `json:"usage"`
-	Status          string          `json:"status"`
-	ProducerVersion string          `json:"producer_version"`
-	CostDecimal     decimal.Decimal `json:"-"`
+	SchemaVersion         string           `json:"schema_version"`
+	EventID               string           `json:"event_id"`
+	NewAPIRequestID       string           `json:"newapi_request_id"`
+	LiteLLMCallID         string           `json:"litellm_call_id"`
+	FinalModelID          string           `json:"final_model_id"`
+	AttemptID             string           `json:"attempt_id"`
+	CostAmount            string           `json:"cost_amount"`
+	Currency              string           `json:"currency"`
+	CostFinalized         bool             `json:"cost_finalized"`
+	PriceSource           string           `json:"price_source"`
+	Usage                 map[string]any   `json:"usage"`
+	Status                string           `json:"status"`
+	ProducerVersion       string           `json:"producer_version"`
+	FailoverBillingMode   string           `json:"failover_billing_mode,omitempty"`
+	AttemptCount          int              `json:"attempt_count,omitempty"`
+	AttemptCostsBreakdown []map[string]any `json:"attempt_costs_breakdown,omitempty"`
+	CostDecimal           decimal.Decimal  `json:"-"`
 }
 
 func (e *BillingEvidence) UsageHasPositiveTokens() bool {
@@ -268,7 +300,8 @@ func decodeStrictString(raw json.RawMessage, field string) (string, error) {
 	return trimmed, nil
 }
 
-// ValidateBillingEvidence enforces the strict 13-field versioned evidence contract.
+// ValidateBillingEvidence enforces the strict 13-field versioned evidence contract
+// plus allowlisted optional failover billing fields.
 func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvidence, error) {
 	var rawFields map[string]json.RawMessage
 	if err := common.Unmarshal(raw, &rawFields); err != nil {
@@ -277,12 +310,22 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	if rawFields == nil {
 		return nil, errors.New("billing evidence must be a JSON object")
 	}
-	if len(rawFields) != len(billingEvidenceRequiredFields) {
-		return nil, fmt.Errorf("billing evidence must contain exact %d fields, got %d", len(billingEvidenceRequiredFields), len(rawFields))
+	if len(rawFields) < len(billingEvidenceRequiredFields) {
+		return nil, fmt.Errorf("billing evidence must contain at least %d fields, got %d", len(billingEvidenceRequiredFields), len(rawFields))
 	}
+	requiredSet := make(map[string]struct{}, len(billingEvidenceRequiredFields))
 	for _, field := range billingEvidenceRequiredFields {
+		requiredSet[field] = struct{}{}
 		if _, ok := rawFields[field]; !ok {
 			return nil, fmt.Errorf("billing evidence missing required field %q", field)
+		}
+	}
+	for field := range rawFields {
+		if _, ok := requiredSet[field]; ok {
+			continue
+		}
+		if _, ok := billingEvidenceOptionalFields[field]; !ok {
+			return nil, fmt.Errorf("billing evidence contains unsupported field %q", field)
 		}
 	}
 
@@ -376,22 +419,104 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 		return nil, errors.New("usage must be a JSON object")
 	}
 
+	var failoverMode string
+	if rawMode, ok := rawFields["failover_billing_mode"]; ok {
+		modeStr, mErr := decodeStrictString(rawMode, "failover_billing_mode")
+		if mErr != nil {
+			return nil, mErr
+		}
+		if modeStr != FailoverBillingModeUserPays {
+			return nil, fmt.Errorf("unsupported failover_billing_mode %q", modeStr)
+		}
+		failoverMode = modeStr
+	}
+
+	var attemptCount int
+	if rawCount, ok := rawFields["attempt_count"]; ok {
+		var countFloat float64
+		if err := common.Unmarshal(rawCount, &countFloat); err != nil || countFloat < 1 || countFloat != float64(int(countFloat)) {
+			return nil, errors.New("attempt_count must be an integer >= 1")
+		}
+		attemptCount = int(countFloat)
+	}
+
+	var breakdown []map[string]any
+	if rawBD, ok := rawFields["attempt_costs_breakdown"]; ok {
+		if err := common.Unmarshal(rawBD, &breakdown); err != nil || breakdown == nil {
+			return nil, errors.New("attempt_costs_breakdown must be a JSON array")
+		}
+	}
+
 	return &BillingEvidence{
-		SchemaVersion:   schemaVer,
-		EventID:         eventID,
-		NewAPIRequestID: reqID,
-		LiteLLMCallID:   callID,
-		FinalModelID:    finalModelID,
-		AttemptID:       attemptID,
-		CostAmount:      costStr,
-		Currency:        currency,
-		CostFinalized:   costFinalized,
-		PriceSource:     priceSource,
-		Usage:           usageMap,
-		Status:          status,
-		ProducerVersion: producerVersion,
-		CostDecimal:     costDec,
+		SchemaVersion:         schemaVer,
+		EventID:               eventID,
+		NewAPIRequestID:       reqID,
+		LiteLLMCallID:         callID,
+		FinalModelID:          finalModelID,
+		AttemptID:             attemptID,
+		CostAmount:            costStr,
+		Currency:              currency,
+		CostFinalized:         costFinalized,
+		PriceSource:           priceSource,
+		Usage:                 usageMap,
+		Status:                status,
+		ProducerVersion:       producerVersion,
+		FailoverBillingMode:   failoverMode,
+		AttemptCount:          attemptCount,
+		AttemptCostsBreakdown: breakdown,
+		CostDecimal:           costDec,
 	}, nil
+}
+
+// WaitForFailoverUserPaysEvidence checks zz:billing:ev:{reqID} immediately (0ms
+// short-circuit when the key already exists) and only subscribes up to timeout
+// when Redis returns redis.Nil.
+func WaitForFailoverUserPaysEvidence(rdb *redis.Client, reqID string, timeout time.Duration) (*BillingEvidence, error) {
+	if rdb == nil || strings.TrimSpace(reqID) == "" {
+		return nil, nil
+	}
+	evKey := BillingEvidenceKeyPrefix + reqID
+	notifyCh := BillingNotifyChannelPrefix + reqID
+
+	getOnce := func(ctx context.Context) (*BillingEvidence, error, bool) {
+		val, err := rdb.Get(ctx, evKey).Result()
+		if err != nil {
+			if errors.Is(err, redis.Nil) {
+				return nil, nil, false
+			}
+			return nil, nil, true
+		}
+		ev, vErr := ValidateBillingEvidence([]byte(val), reqID)
+		return ev, vErr, true
+	}
+
+	if ev, err, found := getOnce(context.Background()); found || timeout <= 0 {
+		return ev, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	pubsub := rdb.Subscribe(ctx, notifyCh)
+	defer func() { _ = pubsub.Close() }()
+	_, _ = pubsub.ReceiveTimeout(ctx, 50*time.Millisecond)
+
+	if ev, err, found := getOnce(ctx); found {
+		return ev, err
+	}
+	msgCh := pubsub.Channel()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, nil
+		case _, ok := <-msgCh:
+			if !ok {
+				return nil, nil
+			}
+			if ev, err, found := getOnce(ctx); found {
+				return ev, err
+			}
+		}
+	}
 }
 
 // WaitForBillingEvidence fetches zz:billing:ev:{reqID} and, if not finalized yet,
@@ -820,7 +945,12 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 			}
 			continue
 		}
-		if ev.Status != "succeeded" || ev.PriceSource == "unknown" || (ev.CostDecimal.IsZero() && (ev.Status == "succeeded" || ev.UsageHasPositiveTokens() || meta.FallbackFloorQuota > 0)) {
+		isFailoverUserPays := ev.Status == "failed" &&
+			ev.FailoverBillingMode == FailoverBillingModeUserPays &&
+			ev.CostFinalized &&
+			ev.CostDecimal.IsPositive() &&
+			ev.PriceSource != "unknown"
+		if (!isFailoverUserPays && ev.Status != "succeeded") || ev.PriceSource == "unknown" || (ev.CostDecimal.IsZero() && (ev.Status == "succeeded" || ev.UsageHasPositiveTokens() || meta.FallbackFloorQuota > 0)) {
 			common.SysError(fmt.Sprintf("pending_evidence anomaly cost/source/status for request_id=%s price_source=%s cost=%s status=%s", reqID, ev.PriceSource, ev.CostAmount, ev.Status))
 			if err := updatePendingConsumeLog(reqID, meta.PreConsumedQuota, map[string]any{
 				"billing_contract_version": BillingEvidenceSchemaVersion,
@@ -847,14 +977,27 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 			actualQuota = 1
 		}
 
+		logStatus := "settled"
+		if isFailoverUserPays {
+			logStatus = "failover_exhausted_user_billed"
+		}
 		fields := map[string]any{
 			"billing_contract_version": BillingEvidenceSchemaVersion,
 			"billing_price_source":     ev.PriceSource,
-			"billing_status":           "settled",
+			"billing_status":           logStatus,
 			"final_model_id":           ev.FinalModelID,
 			"attempt_id":               ev.AttemptID,
 			"upstream_cost_usd":        ev.CostDecimal.StringFixed(8),
 			"upstream_markup":          markup,
+		}
+		if ev.FailoverBillingMode != "" {
+			fields["failover_billing_mode"] = ev.FailoverBillingMode
+		}
+		if ev.AttemptCount > 0 {
+			fields["attempt_count"] = ev.AttemptCount
+		}
+		if actualQuota > meta.PreConsumedQuota {
+			fields["over_preconsume_delta"] = actualQuota - meta.PreConsumedQuota
 		}
 		if settlePendingEntry(ctx, rdb, reqID, meta, ev.EventID, ev.AttemptID, actualQuota, fields, "pending_evidence") {
 			processed++

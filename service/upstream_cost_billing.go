@@ -24,13 +24,16 @@ type UpstreamCostBillingResult struct {
 	Markup              float64
 	ContractVersion     string
 	PriceSource         string
-	BillingStatus       string // settled | pending_evidence | disconnect_partial | anomaly_blocked | upstream_error_refunded
+	BillingStatus       string // settled | pending_evidence | disconnect_partial | anomaly_blocked | upstream_error_refunded | failover_exhausted_user_billed
 	FinalModelID        string
 	AttemptID           string
 	HasCost             bool
 	AlreadySettled      bool
 	NonWhitelistExclude bool
 	PendingMeta         *PendingBillingMeta
+	FailoverBillingMode string
+	AttemptCount        int
+	OverPreConsumeDelta int
 }
 
 // Is1RFullTextBillingWhitelist returns true strictly for Phase 1 text_quota.go
@@ -234,9 +237,49 @@ func Settle1RFullUpstreamCost(
 		reqID = strings.TrimSpace(ctx.GetString(common.RequestIdKey))
 	}
 
-	// Priority 1: 0ms short-circuit refund on authoritative StreamStatus upstream failure
-	// (runs BEFORE WaitForBillingEvidence and BEFORE isClientDisconnectedForBilling).
+	rdb := GetBillingEvidenceRedisClient()
+
+	// Priority 1: StreamStatus upstream failure — check for cumulative user-pays
+	// failover billing evidence first (0ms short-circuit when key already exists);
+	// otherwise preserve 0006 100% refund.
 	if isRelayUpstreamStreamFailure(relayInfo) {
+		if ev, valErr := WaitForFailoverUserPaysEvidence(rdb, reqID, GetFailoverFailureWaitTimeout()); valErr == nil &&
+			ev != nil &&
+			ev.FailoverBillingMode == FailoverBillingModeUserPays &&
+			ev.CostFinalized &&
+			ev.CostDecimal.IsPositive() &&
+			ev.PriceSource != "unknown" {
+			alreadySettled, _ := ClaimBillingSettlementIdempotency(rdb, reqID, ev.EventID, ev.AttemptID)
+			if alreadySettled {
+				logger.LogInfo(ctx, fmt.Sprintf("1R-Full failover billing duplicate settlement skipped: request_id=%s event_id=%s attempt_id=%s", reqID, ev.EventID, ev.AttemptID))
+			}
+			fee := ev.CostDecimal.Mul(decimal.NewFromFloat(markup))
+			quota, clamp := common.QuotaFromDecimalChecked(fee.Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+			if ev.CostDecimal.IsPositive() && quota == 0 {
+				quota = 1
+			}
+			overDelta := 0
+			if held := heldPreConsumedQuota(relayInfo); quota > held {
+				overDelta = quota - held
+			}
+			logger.LogInfo(ctx, fmt.Sprintf("1R-Full billing failover_exhausted_user_billed: request_id=%s cost=%s quota=%d over_delta=%d", reqID, ev.CostAmount, quota, overDelta))
+			return &UpstreamCostBillingResult{
+				Quota:               quota,
+				Clamp:               clamp,
+				CostUSD:             ev.CostDecimal,
+				Markup:              markup,
+				ContractVersion:     ev.SchemaVersion,
+				PriceSource:         ev.PriceSource,
+				BillingStatus:       "failover_exhausted_user_billed",
+				FinalModelID:        ev.FinalModelID,
+				AttemptID:           ev.AttemptID,
+				HasCost:             true,
+				AlreadySettled:      alreadySettled,
+				FailoverBillingMode: ev.FailoverBillingMode,
+				AttemptCount:        ev.AttemptCount,
+				OverPreConsumeDelta: overDelta,
+			}
+		}
 		logger.LogInfo(ctx, fmt.Sprintf("1R-Full billing upstream_error_refunded (0ms short-circuit): request_id=%s stream=%s", reqID, relayInfo.StreamStatus.Summary()))
 		return &UpstreamCostBillingResult{
 			Quota:           0,
@@ -258,7 +301,6 @@ func Settle1RFullUpstreamCost(
 		}
 	}
 
-	rdb := GetBillingEvidenceRedisClient()
 	ev, validationErr, timedOut := WaitForBillingEvidence(rdb, reqID, timeout)
 
 	// Case D1: schema / validation error -> anomaly_blocked (never free-pass)
@@ -314,18 +356,25 @@ func Settle1RFullUpstreamCost(
 		if ev.CostDecimal.IsPositive() && quota == 0 {
 			quota = 1
 		}
+		overDelta := 0
+		if held := heldPreConsumedQuota(relayInfo); quota > held {
+			overDelta = quota - held
+		}
 		return &UpstreamCostBillingResult{
-			Quota:           quota,
-			Clamp:           clamp,
-			CostUSD:         ev.CostDecimal,
-			Markup:          markup,
-			ContractVersion: ev.SchemaVersion,
-			PriceSource:     ev.PriceSource,
-			BillingStatus:   "settled",
-			FinalModelID:    ev.FinalModelID,
-			AttemptID:       ev.AttemptID,
-			HasCost:         true,
-			AlreadySettled:  alreadySettled,
+			Quota:               quota,
+			Clamp:               clamp,
+			CostUSD:             ev.CostDecimal,
+			Markup:              markup,
+			ContractVersion:     ev.SchemaVersion,
+			PriceSource:         ev.PriceSource,
+			BillingStatus:       "settled",
+			FinalModelID:        ev.FinalModelID,
+			AttemptID:           ev.AttemptID,
+			HasCost:             true,
+			AlreadySettled:      alreadySettled,
+			FailoverBillingMode: ev.FailoverBillingMode,
+			AttemptCount:        ev.AttemptCount,
+			OverPreConsumeDelta: overDelta,
 		}
 	}
 
@@ -426,6 +475,15 @@ func AppendUpstreamCostLogInfo(
 	other.SetPublic("billing_status", ub.BillingStatus)
 	other.SetPublic("final_model_id", ub.FinalModelID)
 	other.SetPublic("attempt_id", ub.AttemptID)
+	if ub.FailoverBillingMode != "" {
+		other.SetPublic("failover_billing_mode", ub.FailoverBillingMode)
+	}
+	if ub.AttemptCount > 0 {
+		other.SetPublic("attempt_count", ub.AttemptCount)
+	}
+	if ub.OverPreConsumeDelta > 0 {
+		other.SetPublic("over_preconsume_delta", ub.OverPreConsumeDelta)
+	}
 	if ub.HasCost {
 		other.SetPublic("upstream_cost_usd", ub.CostUSD.StringFixed(8))
 		other.SetPublic("upstream_markup", ub.Markup)
