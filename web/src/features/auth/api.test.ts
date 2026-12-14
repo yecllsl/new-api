@@ -23,7 +23,13 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { api, type RefreshOutcome } from '@/lib/api'
 import type { AuthBundle } from '@/stores/auth-store'
 
-import { executeLogout } from './api'
+import {
+  executeLogout,
+  login,
+  register,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+} from './api'
 import { useOAuthLogin } from './hooks/use-oauth-login'
 import { consumeOAuthLoginRedirect } from './lib/oauth-callback-mode'
 
@@ -177,5 +183,50 @@ describe('logout coordination', () => {
         refresh: async () => transient,
       })
     ).rejects.toBe(originalError)
+  })
+})
+
+describe('auth /api/ route contracts', () => {
+  test('uses relative /api/ endpoints for register, login, reset, and email verification', async () => {
+    const getSpy = vi
+      .spyOn(api, 'get')
+      .mockResolvedValue({ data: { success: true } })
+    const postSpy = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+
+    await register({
+      username: 'alice',
+      password: 'Password123!',
+      email: 'alice@example.com',
+      verification_code: '123456',
+      turnstile: 'ts-token',
+    })
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/user/register',
+      expect.objectContaining({ username: 'alice' }),
+      { params: { turnstile: 'ts-token' } }
+    )
+
+    await login({
+      username: 'alice',
+      password: 'Password123!',
+      turnstile: 'ts-login',
+    })
+    expect(postSpy).toHaveBeenCalledWith(
+      '/api/user/login?turnstile=ts-login',
+      expect.objectContaining({ username: 'alice' }),
+      { skipAuthRefresh: true }
+    )
+
+    await sendPasswordResetEmail('alice@example.com', 'ts-reset')
+    expect(getSpy).toHaveBeenCalledWith('/api/reset_password', {
+      params: { email: 'alice@example.com', turnstile: 'ts-reset' },
+    })
+
+    await sendEmailVerification('alice@example.com', 'ts-verify')
+    expect(getSpy).toHaveBeenCalledWith('/api/verification', {
+      params: { email: 'alice@example.com', turnstile: 'ts-verify' },
+    })
   })
 })
