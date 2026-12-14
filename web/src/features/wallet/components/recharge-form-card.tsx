@@ -192,7 +192,10 @@ export function RechargeFormCard({
               <Label className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
                 {t('Amount')}
               </Label>
-              <div className='grid grid-cols-2 gap-1.5 sm:gap-3 md:grid-cols-4'>
+              <div
+                data-testid='wallet-preset-grid'
+                className='grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-2 md:grid-cols-8'
+              >
                 {presetAmounts.map((preset) => {
                   const discount =
                     preset.discount ||
@@ -214,7 +217,7 @@ export function RechargeFormCard({
                       key={preset.value}
                       variant='outline'
                       className={cn(
-                        'flex min-h-16 flex-col items-start rounded-lg px-3 py-2.5 text-left whitespace-normal sm:min-h-[72px] sm:p-4',
+                        'flex h-auto min-h-16 min-w-0 flex-col items-start rounded-lg px-2 py-2 text-left whitespace-normal sm:min-h-[72px] sm:px-2.5 sm:py-2.5',
                         selectedPreset === preset.value
                           ? 'border-foreground bg-foreground/5 dark:border-foreground dark:bg-foreground/10'
                           : 'border-muted'
@@ -222,7 +225,7 @@ export function RechargeFormCard({
                       onClick={() => onSelectPreset(preset)}
                     >
                       <div className='flex w-full items-center justify-between gap-1'>
-                        <div className='text-base font-semibold sm:text-lg'>
+                        <div className='text-sm font-semibold whitespace-nowrap sm:text-base'>
                           {`${formatNumber(displayValue)} 积分`}
                         </div>
                         {hasDiscount && (
@@ -231,7 +234,7 @@ export function RechargeFormCard({
                           </div>
                         )}
                       </div>
-                      <div className='text-muted-foreground mt-1.5 w-full text-xs sm:mt-2'>
+                      <div className='text-muted-foreground mt-1 w-full text-[11px] leading-tight whitespace-nowrap sm:mt-1.5 sm:text-xs'>
                         {hasDiscount && savedAmount > 0 ? (
                           <Trans
                             t={t}

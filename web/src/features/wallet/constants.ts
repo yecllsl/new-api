@@ -24,7 +24,7 @@ For commercial licensing, please contact support@quantumnous.com
  * Default preset amount multipliers
  * Used to generate quick select amounts based on minimum topup
  */
-export const DEFAULT_PRESET_MULTIPLIERS = [1, 5, 10, 30, 50, 100, 300, 500]
+export const DEFAULT_PRESET_MULTIPLIERS = [2, 5, 10, 20, 50, 100, 1000, 5000]
 
 /**
  * Payment method types
