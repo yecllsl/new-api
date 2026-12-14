@@ -25,6 +25,11 @@ import type {
   ProcessedUserChartData,
 } from '@/features/dashboard/types'
 import { getCurrencyDisplay } from '@/lib/currency'
+import {
+  formatCredits,
+  isCreditDisplayMode,
+  quotaToCredits,
+} from '@/lib/format'
 import { formatChartTime, type TimeGranularity } from '@/lib/time'
 
 type TFunction = (key: string) => string
@@ -53,9 +58,17 @@ export function getDashboardChartColors(domainLength: number): string[] {
 function renderQuotaCompat(rawQuota: number, digits = 4): string {
   const { config, meta } = getCurrencyDisplay()
   if (meta.kind === 'tokens') return rawQuota.toLocaleString()
+  if (isCreditDisplayMode()) {
+    const value = quotaToCredits(rawQuota)
+    const fixed = value.toFixed(digits)
+    if (Number.parseFloat(fixed) === 0 && rawQuota > 0 && value > 0) {
+      return `${Math.pow(10, -digits).toFixed(digits)} 积分`
+    }
+    return formatCredits(rawQuota, { fractionDigits: digits })
+  }
   const usd = rawQuota / config.quotaPerUnit
   const rate = 'exchangeRate' in meta ? meta.exchangeRate : 1
-  const symbol = 'symbol' in meta ? meta.symbol : '$'
+  const symbol = 'symbol' in meta ? meta.symbol : '积分'
   const value = usd * rate
   const fixed = value.toFixed(digits)
   if (Number.parseFloat(fixed) === 0 && rawQuota > 0 && value > 0) {
