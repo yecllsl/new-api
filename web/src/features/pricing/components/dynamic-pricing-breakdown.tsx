@@ -209,12 +209,21 @@ function formatBreakdownPrice(
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions'],
   language: string
 ): string {
-  const amount =
+  let amount: string
+  if (
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
     field.unit === 'image'
-      ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
-      : `${symbol}${(value * rate).toFixed(4)}`
+  ) {
+    amount = formatTaskUsageUnitPrice(value, {
+      tokenUnit: 'M',
+      ...taskPriceOptions,
+    })
+  } else if (symbol === '积分') {
+    amount = `${(value * rate).toFixed(4)} 积分`
+  } else {
+    amount = `${symbol}${(value * rate).toFixed(4)}`
+  }
   if (field.unit === 'second') return `${amount}/${t('s')}`
   if (field.unit === 'count') {
     return `${amount}/${taskUsageUnitLabel(field, language, t('unit'))}`
@@ -307,12 +316,19 @@ export function DynamicPricingBreakdown({
       return { symbol: '¥', rate: currency.usdExchangeRate || 7 }
     }
     if (currency.quotaDisplayType === 'CUSTOM') {
+      const rawSymbol = currency.customCurrencySymbol?.trim() || '¤'
+      if (rawSymbol !== '¤' && rawSymbol !== '积分') {
+        return {
+          symbol: rawSymbol,
+          rate: currency.customCurrencyExchangeRate || 1,
+        }
+      }
       return {
-        symbol: currency.customCurrencySymbol || '¤',
+        symbol: '积分',
         rate: currency.customCurrencyExchangeRate || 1,
       }
     }
-    return { symbol: '$', rate: 1 }
+    return { symbol: '积分', rate: 1 }
   }, [currency])
 
   const { tiers, ruleGroups } = useMemo(() => {

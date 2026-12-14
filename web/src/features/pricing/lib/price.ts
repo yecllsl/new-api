@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { formatBillingCurrencyFromUSD } from '@/lib/currency'
+import { formatBillingCreditsFromUSD } from '@/lib/format'
 
 import { QUOTA_TYPE_VALUES, TOKEN_UNIT_DIVISORS } from '../constants'
 import type { PricingModel, TokenUnit, PriceType } from '../types'
@@ -30,11 +30,11 @@ import { getConfiguredGroupRatio, getDisplayGroupRatio } from './model-helpers'
  * Strip trailing zeros from formatted price string while preserving currency symbols
  */
 export function stripTrailingZeros(formatted: string): string {
-  // Match currency symbol at start, number, and potential 'k' suffix
-  const match = formatted.match(/^([^\d-]*)([-\d,]+\.?\d*)(k?)$/)
+  // Match currency symbol at start, number, and potential 'k' / credit suffix
+  const match = formatted.match(/^([^\d-]*)([-\d,]+\.?\d*)(k?)(\s*积分)?$/)
   if (!match) return formatted
 
-  const [, symbol, number, suffix] = match
+  const [, symbol, number, suffix, unit = ''] = match
 
   // Remove commas for processing
   const cleanNumber = number.replaceAll(',', '')
@@ -51,7 +51,7 @@ export function stripTrailingZeros(formatted: string): string {
     result = parsed.toFixed(20).replace(/\.?0+$/, '')
   }
 
-  return `${symbol}${result}${suffix}`
+  return `${symbol}${result}${suffix}${unit}`
 }
 
 /**
@@ -166,7 +166,7 @@ export function formatPrice(
   )
 
   const price = priceInUSD / TOKEN_UNIT_DIVISORS[tokenUnit]
-  return formatBillingCurrencyFromUSD(price, {
+  return formatBillingCreditsFromUSD(price, {
     showSymbol: showCurrencySymbol,
     digitsLarge: 4,
     digitsSmall: 6,
@@ -202,7 +202,7 @@ export function formatGroupPrice(
   )
 
   const price = priceInUSD / TOKEN_UNIT_DIVISORS[tokenUnit]
-  return formatBillingCurrencyFromUSD(price, {
+  return formatBillingCreditsFromUSD(price, {
     digitsLarge: 4,
     digitsSmall: 6,
     abbreviate: false,
@@ -234,7 +234,7 @@ export function formatFixedPrice(
     usdExchangeRate
   )
 
-  return formatBillingCurrencyFromUSD(priceInUSD, {
+  return formatBillingCreditsFromUSD(priceInUSD, {
     digitsLarge: 4,
     digitsSmall: 4,
     abbreviate: false,
@@ -267,7 +267,7 @@ export function formatRequestPrice(
     usdExchangeRate
   )
 
-  return formatBillingCurrencyFromUSD(priceInUSD, {
+  return formatBillingCreditsFromUSD(priceInUSD, {
     showSymbol: showCurrencySymbol,
     digitsLarge: 4,
     digitsSmall: 4,

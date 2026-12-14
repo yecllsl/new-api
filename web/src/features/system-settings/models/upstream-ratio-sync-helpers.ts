@@ -104,8 +104,10 @@ function formatSyncPriceAmount(
 ): string {
   const formatted = formatPricingAmount(value, currency)
   const amount = value * currency.exchangeRate
-  if (amount > 0 && formatted === `${currency.symbol}0`) {
-    return `${currency.symbol}${amount}`
+  if (amount > 0 && formatted === formatPricingAmount(0, currency)) {
+    return currency.symbol === '积分'
+      ? `${amount} 积分`
+      : `${currency.symbol}${amount}`
   }
   return formatted
 }
