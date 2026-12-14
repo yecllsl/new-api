@@ -35,6 +35,7 @@ import useDialogState from '@/hooks/use-dialog'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
+import { formatCredits } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -118,7 +119,12 @@ export function ProfileDropdown() {
           {isWalletVisible && (
             <DropdownMenuItem onClick={() => navigate({ to: '/wallet' })}>
               <Wallet className='size-4' />
-              {t('Wallet')}
+              <span className='flex-1'>{t('Wallet')}</span>
+              {typeof user?.quota === 'number' && (
+                <span className='text-muted-foreground ml-2 font-mono text-xs tabular-nums'>
+                  {formatCredits(user.quota)}
+                </span>
+              )}
             </DropdownMenuItem>
           )}
 

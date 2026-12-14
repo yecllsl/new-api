@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Link } from '@tanstack/react-router'
+import { Wallet } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+
 import { ConfigDrawer } from '@/components/config-drawer'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
@@ -23,7 +27,11 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { SystemUpdateAction } from '@/features/system-update/system-update-action'
 import { useNotifications } from '@/hooks/use-notifications'
+import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { formatCredits } from '@/lib/format'
+import { useAuthStore } from '@/stores/auth-store'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { defaultTopNavLinks } from '../config/top-nav.config'
 import type { TopNavLink } from '../types'
@@ -110,6 +118,12 @@ export function AppHeader({
 
   // Notifications hook
   const notifications = useNotifications()
+  const { t } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  useSystemConfigStore((state) => state.config.currency)
+  const isWalletVisible = useIsSidebarModuleVisible('/wallet')
+  const balanceText =
+    user && typeof user.quota === 'number' ? formatCredits(user.quota) : null
 
   return (
     <Header>
@@ -145,6 +159,33 @@ export function AppHeader({
             />
           )}
           <LanguageSwitcher />
+          {balanceText &&
+            (isWalletVisible ? (
+              <Link
+                to='/wallet'
+                aria-label={`${t('Current Balance')}: ${balanceText}`}
+                title={t('Current Balance')}
+                className='border-border/70 bg-muted/40 hover:bg-muted text-foreground inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors'
+              >
+                <Wallet
+                  className='text-muted-foreground size-3.5 shrink-0'
+                  aria-hidden='true'
+                />
+                <span className='font-mono tabular-nums'>{balanceText}</span>
+              </Link>
+            ) : (
+              <span
+                aria-label={`${t('Current Balance')}: ${balanceText}`}
+                title={t('Current Balance')}
+                className='border-border/70 bg-muted/40 text-foreground inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs font-medium'
+              >
+                <Wallet
+                  className='text-muted-foreground size-3.5 shrink-0'
+                  aria-hidden='true'
+                />
+                <span className='font-mono tabular-nums'>{balanceText}</span>
+              </span>
+            ))}
           {showConfigDrawer && <ConfigDrawer />}
           {showProfileDropdown && <ProfileDropdown />}
         </div>
