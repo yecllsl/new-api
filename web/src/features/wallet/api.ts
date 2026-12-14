@@ -46,10 +46,31 @@ import type {
 // ============================================================================
 
 /**
- * Check if API response is successful
+ * Check if API response is successful.
+ * Supports both `{ success: boolean }` and `{ message: "success" | "error", data, url }`.
  */
-export function isApiSuccess(response: ApiResponse): boolean {
-  return response.success === true || response.message === 'success'
+export function isApiSuccess(
+  response: ApiResponse | null | undefined
+): boolean {
+  if (!response || typeof response !== 'object') return false
+  if (typeof response.success === 'boolean') {
+    return response.success
+  }
+  return response.message === 'success'
+}
+
+/**
+ * Extract human-readable error message from HTTP 200 `{ message: "error", data }` payloads.
+ */
+export function extractPaymentErrorMessage(
+  response: unknown
+): string | undefined {
+  if (!response || typeof response !== 'object') return undefined
+  const body = response as Record<string, unknown>
+  if (body.message === 'error' && typeof body.data === 'string' && body.data.trim()) {
+    return body.data.trim()
+  }
+  return undefined
 }
 
 /**
@@ -115,9 +136,10 @@ export async function requestPayment(
   const res = await api.post('/api/user/pay', request, {
     skipBusinessError: true,
   } as Record<string, unknown>)
+  const payload = (res.data ?? {}) as PaymentResponse
   return {
-    ...res.data,
-    url: res.data.url || (res as unknown as { url?: string }).url,
+    ...payload,
+    url: payload.url || (res as unknown as { url?: string }).url,
   }
 }
 

@@ -74,6 +74,7 @@ export function submitPaymentForm(
 
   // Add form parameters
   Object.entries(params).forEach(([key, value]) => {
+    if (value === undefined || value === null) return
     const input = document.createElement('input')
     input.type = 'hidden'
     input.name = key
@@ -143,6 +144,14 @@ export async function dispatchSelectedPayment(
 export function getDefaultPaymentType(topupInfo: TopupInfo | null): string {
   if (!topupInfo) {
     return DEFAULT_PAYMENT_TYPE
+  }
+
+  // Prefer Alipay when available
+  const alipayMethod = topupInfo.pay_methods?.find(
+    (method) => method.type === PAYMENT_TYPES.ALIPAY
+  )
+  if (alipayMethod) {
+    return alipayMethod.type
   }
 
   // Return first available payment method or default

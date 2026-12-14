@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Search, Copy, Check, ChevronLeft, ChevronRight } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
@@ -45,15 +45,16 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { formatCurrencyFromUSD } from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
+import { formatCreditNumber } from '@/lib/format'
 
 import { useBillingHistory } from '../../hooks/use-billing-history'
 import {
-  getStatusConfig,
+  getRecordStatusConfig,
   getPaymentMethodName,
   formatTimestamp,
+  isPendingOrderExpired,
 } from '../../lib/billing'
+import { formatCurrency } from '../../lib/format'
 
 interface BillingHistoryDialogProps {
   open: boolean
@@ -78,10 +79,23 @@ export function BillingHistoryDialog({
     handlePageSizeChange,
     handleSearch,
     handleCompleteOrder,
-  } = useBillingHistory()
+    refresh,
+  } = useBillingHistory({ enabled: open })
 
   const [confirmTradeNo, setConfirmTradeNo] = useState<string | null>(null)
   const { copyToClipboard, copiedText } = useCopyToClipboard({ notify: false })
+
+  const hasActivePending = records.some(
+    (record) => record.status === 'pending' && !isPendingOrderExpired(record)
+  )
+
+  useEffect(() => {
+    if (!open || !hasActivePending) return
+    const timer = window.setInterval(() => {
+      void refresh()
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [hasActivePending, open, refresh])
 
   const totalPages = Math.ceil(total / pageSize)
 
@@ -187,7 +201,7 @@ export function BillingHistoryDialog({
             {!loading && records.length > 0 && (
               <div className='space-y-3'>
                 {records.map((record) => {
-                  const statusConfig = getStatusConfig(record.status)
+                  const statusConfig = getRecordStatusConfig(record)
                   return (
                     <div
                       key={record.id}
@@ -248,11 +262,7 @@ export function BillingHistoryDialog({
                             {t('Amount')}
                           </Label>
                           <div className='text-sm font-semibold'>
-                            {formatCurrencyFromUSD(record.amount, {
-                              digitsLarge: 2,
-                              digitsSmall: 2,
-                              abbreviate: false,
-                            })}
+                            {`${formatCreditNumber(record.amount, 2)} 积分`}
                           </div>
                         </div>
                         <div className='space-y-1'>
@@ -260,7 +270,7 @@ export function BillingHistoryDialog({
                             {t('Payment')}
                           </Label>
                           <div className='text-sm font-semibold text-red-600'>
-                            {formatNumber(record.money)}
+                            {formatCurrency(record.money)}
                           </div>
                         </div>
                       </div>

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import type { StatusBadgeProps } from '@/components/status-badge'
 import { formatTimestampToDate } from '@/lib/format'
 
-import type { TopupStatus } from '../types'
+import type { TopupRecord, TopupStatus } from '../types'
 
 // ============================================================================
 // Billing Utility Functions
@@ -48,11 +48,44 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
   },
 }
 
+export const PENDING_ORDER_TTL_SECONDS = 24 * 60 * 60
+
+/**
+ * Determine whether a pending order has exceeded the 24-hour payment window.
+ */
+export function isPendingOrderExpired(
+  record: Pick<TopupRecord, 'status' | 'create_time'>,
+  nowSeconds: number = Math.floor(Date.now() / 1000)
+): boolean {
+  if (record.status !== 'pending') return false
+  if (!Number.isFinite(record.create_time) || record.create_time <= 0) {
+    return false
+  }
+  return nowSeconds - record.create_time > PENDING_ORDER_TTL_SECONDS
+}
+
 /**
  * Get status badge configuration
  */
 export function getStatusConfig(status: TopupStatus): StatusConfig {
   return STATUS_CONFIG[status] || STATUS_CONFIG.pending
+}
+
+/**
+ * Get status badge configuration for a specific topup record,
+ * showing overdue pending orders (> 24h) as Unpaid / Expired.
+ */
+export function getRecordStatusConfig(
+  record: Pick<TopupRecord, 'status' | 'create_time'>,
+  nowSeconds?: number
+): StatusConfig {
+  if (isPendingOrderExpired(record, nowSeconds)) {
+    return {
+      variant: 'danger',
+      label: 'Unpaid / Expired',
+    }
+  }
+  return getStatusConfig(record.status)
 }
 
 /**

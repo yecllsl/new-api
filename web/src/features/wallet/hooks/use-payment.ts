@@ -27,11 +27,13 @@ import {
   calculateStripeAmount,
   calculateWaffoAmount,
   calculateWaffoPancakeAmount,
+  extractPaymentErrorMessage,
   requestPayment,
   requestStripePayment,
   isApiSuccess,
 } from '../api'
 import {
+  getPaymentErrorTranslation,
   isStripePayment,
   isWaffoPayment,
   isWaffoPancakePayment,
@@ -127,7 +129,14 @@ export function usePayment() {
             })
 
         if (!isApiSuccess(response)) {
-          handleServerError(response, i18next.t('Payment request failed'))
+          const errorMessage =
+            getPaymentErrorTranslation(response) ||
+            extractPaymentErrorMessage(response)
+          if (errorMessage) {
+            toast.error(errorMessage)
+          } else {
+            handleServerError(response, i18next.t('Payment request failed'))
+          }
           return false
         }
 
@@ -148,6 +157,7 @@ export function usePayment() {
           }
         }
 
+        toast.error(i18next.t('Payment request failed'))
         return false
       } catch (error) {
         handleServerError(error, i18next.t('Payment request failed'))
