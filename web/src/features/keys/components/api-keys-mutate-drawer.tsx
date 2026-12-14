@@ -69,7 +69,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { RelatedPolicyLink } from '@/features/system-settings/request-policies/related-policy-link'
 import { useStatus } from '@/hooks/use-status'
 import { getUserModels, getUserGroups } from '@/lib/api'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
+import { getCurrencyDisplay } from '@/lib/currency'
+import { getCreditLabel } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   requireServerSuccess,
@@ -463,7 +464,13 @@ export function ApiKeysMutateDrawer({
               : undefined,
           max_rate: isDirect ? null : maxRateNumeric,
           quality_gate: isDirect ? false : selection.qualityGate,
-          sample_model: selection.sampleModel || 'claude-sonnet-4-5',
+          sample_model:
+            selection.sampleModel ||
+            pickSampleModel({
+              modality: selection.modality,
+              family: selection.family,
+              sampleModelsMap: capabilities?.sample_models,
+            }),
           include_price_quote: true,
         }
       : null
@@ -738,19 +745,9 @@ export function ApiKeysMutateDrawer({
   }, [handleChangeMaxRate])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
-    if (workbenchEnabled && capabilities) {
-      if (maxRateError) {
-        toast.error(maxRateError)
-        return
-      }
-      if (!isUpdate && ratePreviewData?.status === 'unavailable') {
-        toast.error(
-          t(
-            'No available group under current filters. Relax filters before creating.'
-          )
-        )
-        return
-      }
+    if (workbenchEnabled && capabilities && maxRateError) {
+      toast.error(maxRateError)
+      return
     }
 
     setIsSubmitting(true)
@@ -792,6 +789,7 @@ export function ApiKeysMutateDrawer({
               modality: selection.modality,
               family: selection.family,
               displayTier: scope.display_tier ?? '',
+              qualityGate: scope.quality_gate === true,
               activeOptionId: selection.activeOptionId,
             })
           const result = await updateApiKey({
@@ -823,6 +821,7 @@ export function ApiKeysMutateDrawer({
                 modality: selection.modality,
                 family: selection.family,
                 displayTier: scope.display_tier ?? '',
+                qualityGate: scope.quality_gate === true,
                 activeOptionId: selection.activeOptionId,
               })
             }
@@ -921,7 +920,7 @@ export function ApiKeysMutateDrawer({
   }
 
   const { meta: currencyMeta } = getCurrencyDisplay()
-  const currencyLabel = getCurrencyLabel()
+  const currencyLabel = getCreditLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
   const quotaLabel = t('Quota ({{currency}})', { currency: currencyLabel })
   const quotaPlaceholder = tokensOnly
@@ -930,13 +929,8 @@ export function ApiKeysMutateDrawer({
   const autoGroupsMode = form.watch('auto_groups_mode')
   const unlimitedQuota = form.watch('unlimited_quota')
 
-  const createUnavailableBlocked =
-    workbenchEnabled && !isUpdate && ratePreviewData?.status === 'unavailable'
   const submitDisabled =
-    !isFormInitialized ||
-    isSubmitting ||
-    Boolean(maxRateError) ||
-    createUnavailableBlocked
+    !isFormInitialized || isSubmitting || Boolean(maxRateError)
 
   let submitButtonLabel = t('Save changes')
   if (isSubmitting) {

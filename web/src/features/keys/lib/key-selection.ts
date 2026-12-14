@@ -223,16 +223,16 @@ const AVAILABLE_FAMILIES_BY_MODALITY: Readonly<
 }
 
 export const DEFAULT_SAMPLE_MODELS: Readonly<Record<string, string>> = {
-  'llm:gpt': 'gpt-5',
-  'llm:claude': 'claude-sonnet-4-5',
-  'llm:gemini': 'gemini-2.5-pro',
+  'llm:gpt': 'gpt-5.4',
+  'llm:claude': 'claude-sonnet-4-6',
+  'llm:gemini': 'gemini-3.1-pro',
   'llm:grok': 'grok-4.20-reasoning',
   'llm:glm': 'glm-4.7',
-  'llm:deepseek': 'deepseek-v4.1-flash-1017',
+  'llm:deepseek': 'deepseek-v3.2',
   'llm:kimi': 'kimi-k2',
   'llm:qwen': 'qwen3-max',
-  'llm:other': 'claude-sonnet-4-5',
-  'llm:all': 'claude-sonnet-4-5',
+  'llm:other': 'gpt-5.4',
+  'llm:all': 'gpt-5.4',
   'image:gpt': 'gpt-image-1',
   'image:gemini': 'imagen-4',
   'image:glm': 'cogview-4',
@@ -254,7 +254,7 @@ export const DEFAULT_SAMPLE_MODELS: Readonly<Record<string, string>> = {
   'other:gpt': 'omni-moderation-latest',
   'other:other': 'omni-moderation-latest',
   'other:all': 'omni-moderation-latest',
-  'all:all': 'claude-sonnet-4-5',
+  'all:all': 'gpt-5.4',
 }
 
 // ============================================================================
@@ -315,7 +315,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: '',
         qualityGate: true,
         maxRate: null,
-        sampleModel: 'gpt-5',
+        sampleModel: 'gpt-5.4',
         requiresTierCalibration: false,
       },
       {
@@ -331,7 +331,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: 'gpt-fullblood',
         qualityGate: true,
         maxRate: null,
-        sampleModel: 'gpt-5',
+        sampleModel: 'gpt-5.4',
         requiresTierCalibration: true,
       },
       {
@@ -347,7 +347,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: '',
         qualityGate: false,
         maxRate: null,
-        sampleModel: 'gpt-5',
+        sampleModel: 'gpt-5.4',
         requiresTierCalibration: false,
       },
     ],
@@ -371,7 +371,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: '',
         qualityGate: true,
         maxRate: null,
-        sampleModel: 'claude-sonnet-4-5',
+        sampleModel: 'claude-sonnet-4-6',
         requiresTierCalibration: false,
       },
       {
@@ -387,7 +387,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: 'claude-max',
         qualityGate: true,
         maxRate: null,
-        sampleModel: 'claude-sonnet-4-5',
+        sampleModel: 'claude-sonnet-4-6',
         requiresTierCalibration: true,
       },
       {
@@ -403,7 +403,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: '',
         qualityGate: false,
         maxRate: null,
-        sampleModel: 'claude-sonnet-4-5',
+        sampleModel: 'claude-sonnet-4-6',
         requiresTierCalibration: false,
       },
     ],
@@ -427,7 +427,7 @@ export const QUICK_ENTRY_CARDS: readonly QuickEntryCard[] = [
         displayTier: '',
         qualityGate: false,
         maxRate: null,
-        sampleModel: 'deepseek-v4.1-flash-1017',
+        sampleModel: 'deepseek-v3.2',
         requiresTierCalibration: false,
       },
     ],
@@ -544,15 +544,138 @@ export function pickSampleModel(params: {
   return DEFAULT_SAMPLE_MODELS['all:all']
 }
 
+function _stripModelForClassification(model: string): string {
+  let norm = model.trim().toLowerCase()
+  const slashIdx = norm.indexOf('/')
+  if (slashIdx > 0 && !norm.startsWith('baai/')) {
+    norm = norm.slice(slashIdx + 1)
+  }
+  return norm.replace(/-(?:cost|quality|cache|fast)$/, '')
+}
+
+export function inferSampleModelModality(model: string): KeySelectionModality {
+  const norm = _stripModelForClassification(model)
+  if (!norm) return 'other'
+  if (/(?:^|[^a-z0-9])rerank(?:er)?(?:$|[^a-z0-9])/.test(norm)) return 'rerank'
+  if (/(?:^|[^a-z0-9])embed(?:ding|dings)?(?:$|[^a-z0-9])/.test(norm)) {
+    return 'embedding'
+  }
+  if (
+    /(?:^|[^a-z0-9])(?:videos?|sora|veo|wan2|kling|runway|luma|pika|vidu|hailuo|cogvideo|seedance)(?:$|[^a-z0-9])/.test(
+      norm
+    )
+  ) {
+    return 'video'
+  }
+  if (
+    /(?:^|[^a-z0-9])(?:images?|dall-?e?|flux|midjourney|mj|sdxl|stable-diffusion|cogview|ideogram|recraft|imagen|imagine|kolors|seedream|jimeng)(?:$|[^a-z0-9])/.test(
+      norm
+    )
+  ) {
+    return 'image'
+  }
+  if (
+    /(?:^|[^a-z0-9])(?:realtime|audios?|tts|whisper|transcribe|diarize|speech|voice|asr)(?:$|[^a-z0-9])/.test(
+      norm
+    )
+  ) {
+    return 'audio'
+  }
+  if (/(?:^|[^a-z0-9])(?:moderation|search)(?:$|[^a-z0-9])/.test(norm)) {
+    return 'other'
+  }
+  return 'llm'
+}
+
+export function inferSampleModelFamily(model: string): KeySelectionFamily {
+  const norm = _stripModelForClassification(model).replace(/-mock$/, '')
+  if (!norm) return 'other'
+  if (
+    norm.startsWith('gpt-') ||
+    norm.startsWith('chatgpt-') ||
+    norm === 'chatgpt' ||
+    /^gpt4(?:o|$|[-_.])/.test(norm) ||
+    /^gpt3\.?5(?:-|$|_|\.)/.test(norm) ||
+    /^o(?:1|3|4)(?:$|[-_.*])/.test(norm) ||
+    norm.startsWith('sora') ||
+    norm.startsWith('dall-e')
+  ) {
+    return 'gpt'
+  }
+  if (norm === 'claude' || norm.startsWith('claude-')) return 'claude'
+  if (
+    norm === 'gemini' ||
+    norm.startsWith('gemini-') ||
+    norm.startsWith('imagen') ||
+    norm.startsWith('veo')
+  ) {
+    return 'gemini'
+  }
+  if (norm === 'grok' || norm.startsWith('grok-')) return 'grok'
+  if (
+    norm === 'glm' ||
+    norm.startsWith('glm-') ||
+    norm.startsWith('cogview')
+  ) {
+    return 'glm'
+  }
+  if (norm === 'deepseek' || norm.startsWith('deepseek-')) return 'deepseek'
+  if (
+    norm === 'kimi' ||
+    norm.startsWith('kimi-') ||
+    norm.startsWith('moonshot')
+  ) {
+    return 'kimi'
+  }
+  if (
+    norm === 'qwen' ||
+    norm.startsWith('qwen') ||
+    norm.startsWith('wan2')
+  ) {
+    return 'qwen'
+  }
+  return 'other'
+}
+
+const _FLAGSHIP_MODEL_PATTERNS: ReadonlyArray<RegExp> = [
+  /^gpt-6\b/,
+  /^gpt-6\./,
+  /^gpt-5\b/,
+  /^gpt-5\./,
+  /^claude-sonnet-4/,
+  /^claude-opus-4/,
+  /^gemini-3/,
+  /^gemini-2\.5/,
+  /^grok-4/,
+  /^deepseek-v/,
+  /^glm-5/,
+  /^glm-4\.7/,
+  /^kimi-k2/,
+  /^qwen3/,
+]
+
+function _sampleModelSortScore(model: string): number {
+  const low = _stripModelForClassification(model)
+  let score = 0
+  if (/-202\d{1}-/.test(low) || /-\d{4,}$/.test(low)) score += 100
+  if (/-(?:compact|all|preview|thinking|high|low|medium)$/.test(low)) score += 40
+  if (low.includes('*')) score += 200
+  const famRank = _FLAGSHIP_MODEL_PATTERNS.findIndex((re) => re.test(low))
+  score += famRank >= 0 ? famRank : 50
+  return score
+}
+
 export function getSampleModelOptions(params: {
   modality: KeySelectionModality
   family: KeySelectionFamily
   sampleModelsMap?: Readonly<Record<string, string>>
   userModels?: readonly string[]
 }): string[] {
+  const MAX_OPTIONS = 32
   const result: string[] = []
   const seen = new Set<string>()
   const pushUnique = (model: string | undefined) => {
+    if (result.length >= MAX_OPTIONS) return
     const trimmed = model?.trim()
     if (!trimmed || seen.has(trimmed)) return
     seen.add(trimmed)
@@ -572,26 +695,59 @@ export function getSampleModelOptions(params: {
     const matchesMod =
       params.modality === 'all' || kMod === params.modality || kMod === 'all'
     const matchesFam =
-      params.family === 'all' || kFam === params.family || kFam === 'all'
+      params.family === 'all' || kFam === params.family
     if (matchesMod && matchesFam) {
       pushUnique(model)
     }
   }
 
-  for (const [key, model] of Object.entries(DEFAULT_SAMPLE_MODELS)) {
-    const [kMod, kFam] = key.split(':')
-    const matchesMod =
-      params.modality === 'all' || kMod === params.modality || kMod === 'all'
-    const matchesFam =
-      params.family === 'all' || kFam === params.family || kFam === 'all'
-    if (matchesMod && matchesFam) {
-      pushUnique(model)
+  const matchedLiveNonMock: string[] = []
+  const matchedLiveMock: string[] = []
+  for (const rawModel of params.userModels ?? []) {
+    const m = rawModel.trim()
+    if (!m) continue
+    if (
+      params.modality !== 'all' &&
+      inferSampleModelModality(m) !== params.modality
+    ) {
+      continue
+    }
+    if (params.family !== 'all' && inferSampleModelFamily(m) !== params.family) {
+      continue
+    }
+    if (m.toLowerCase().endsWith('-mock')) {
+      matchedLiveMock.push(m)
+    } else {
+      matchedLiveNonMock.push(m)
     }
   }
 
-  for (const m of params.userModels ?? []) {
-    if (result.length >= 24) break
+  matchedLiveNonMock.sort((a, b) => {
+    const diff = _sampleModelSortScore(a) - _sampleModelSortScore(b)
+    return diff !== 0 ? diff : a.localeCompare(b)
+  })
+
+  for (const m of matchedLiveNonMock) {
+    if (result.length >= MAX_OPTIONS) break
     pushUnique(m)
+  }
+  for (const m of matchedLiveMock) {
+    if (result.length >= MAX_OPTIONS) break
+    pushUnique(m)
+  }
+
+  if (matchedLiveNonMock.length + matchedLiveMock.length === 0 || result.length < 6) {
+    for (const [key, model] of Object.entries(DEFAULT_SAMPLE_MODELS)) {
+      if (result.length >= MAX_OPTIONS) break
+      const [kMod, kFam] = key.split(':')
+      const matchesMod =
+        params.modality === 'all' || kMod === params.modality || kMod === 'all'
+      const matchesFam =
+        params.family === 'all' || kFam === params.family
+      if (matchesMod && matchesFam) {
+        pushUnique(model)
+      }
+    }
   }
 
   return result
@@ -670,17 +826,26 @@ export function formatPreviewBand(
   return formatRetailRange(preview.estimated_rate, preview.jump_rate, markup)
 }
 
+function formatCreditPriceNumber(value: number): string {
+  if (value === 0) return '0.00'
+  if (value < 0.01) return value.toFixed(4)
+  return value.toFixed(2)
+}
+
 export function formatUsdPrice(value: number): string {
   if (!Number.isFinite(value) || value < 0) return '--'
-  if (value === 0) return '$0.00'
-  if (value < 0.01) return `$${value.toFixed(4)}`
-  return `$${value.toFixed(2)}`
+  return `${formatCreditPriceNumber(value)} 积分`
 }
 
 function formatUsdBoundPair(low: number, high: number): string {
-  const lowText = formatUsdPrice(low)
-  const highText = formatUsdPrice(high)
-  return lowText === highText ? lowText : `${lowText} – ${highText}`
+  if (!Number.isFinite(low) || low < 0 || !Number.isFinite(high) || high < 0) {
+    return `${formatUsdPrice(low)} – ${formatUsdPrice(high)}`
+  }
+  const lowNum = formatCreditPriceNumber(low)
+  const highNum = formatCreditPriceNumber(high)
+  return lowNum === highNum
+    ? `${lowNum} 积分`
+    : `${lowNum} – ${highNum} 积分`
 }
 
 export function convertOfficialPriceRange(
@@ -783,6 +948,7 @@ export function generateAutoKeyName(params: {
   modality?: KeySelectionModality
   family?: KeySelectionFamily
   displayTier?: string
+  qualityGate?: boolean
   activeOptionId?: string | null
   suffix?: string
 }): string {
@@ -821,6 +987,8 @@ export function generateAutoKeyName(params: {
       ? displayTier.slice(prefix.length + 1)
       : displayTier
     tierOrStrategy = sanitizeSegment(stripped, tierOrStrategy)
+  } else if (params.qualityGate && tierOrStrategy === 'cost') {
+    tierOrStrategy = 'quality'
   }
 
   return `${sanitizeSegment(prefix, 'zz')}-${tierOrStrategy}-${code}`

@@ -465,7 +465,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
                       'No available group under current filters. Saving is allowed, or relax filters below.'
                     )
                   : t(
-                      'No available group under current filters. Relax filters before creating.'
+                      'No available group under current filters. Creating is allowed, or relax filters below.'
                     )}
               </span>
             </div>

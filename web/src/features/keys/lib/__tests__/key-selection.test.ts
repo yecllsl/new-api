@@ -29,6 +29,7 @@ import {
   formatRetailRange,
   formatRetailRate,
   generateAutoKeyName,
+  getSampleModelOptions,
   hydrateSelectionState,
   KEY_SELECTION_FAMILIES,
   KEY_SELECTION_MODALITIES,
@@ -144,8 +145,8 @@ describe('key-selection domain helpers', () => {
     expect(
       convertOfficialPriceRange({ input_usd: 3, output_usd: 15 }, 0.22, 0.36)
     ).toEqual({
-      inputRange: '$0.66 – $1.08',
-      outputRange: '$3.30 – $5.40',
+      inputRange: '0.66 – 1.08 积分',
+      outputRange: '3.30 – 5.40 积分',
     })
     expect(convertOfficialPriceRange(null, 0.22, 0.36)).toBeNull()
     expect(
@@ -209,6 +210,48 @@ describe('key-selection domain helpers', () => {
         suffix: '9x8y',
       })
     ).toBe('image-cost-9x8y')
+
+    expect(
+      generateAutoKeyName({
+        group: 'route-cost',
+        modality: 'all',
+        family: 'all',
+        qualityGate: true,
+        suffix: 'a1b2',
+      })
+    ).toBe('zz-quality-a1b2')
+
+    expect(
+      generateAutoKeyName({
+        group: 'route-cost',
+        modality: 'llm',
+        family: 'gpt',
+        qualityGate: true,
+        suffix: 'a1b2',
+      })
+    ).toBe('gpt-quality-a1b2')
+
+    expect(
+      generateAutoKeyName({
+        group: 'route-cost',
+        modality: 'llm',
+        family: 'gpt',
+        displayTier: 'gpt-fullblood',
+        qualityGate: true,
+        suffix: 'a1b2',
+      })
+    ).toBe('gpt-fullblood-a1b2')
+
+    expect(
+      generateAutoKeyName({
+        group: 'route-cost',
+        modality: 'llm',
+        family: 'gpt',
+        qualityGate: true,
+        activeOptionId: 'codex-value',
+        suffix: 'a1b2',
+      })
+    ).toBe('codex-value-a1b2')
   })
 
   test('builds and hydrates selection_scope respecting direct mode and tier calibration gate', () => {
@@ -285,5 +328,55 @@ describe('key-selection domain helpers', () => {
         quality_gate: true,
       })
     ).toEqual(['llm', 'gpt', 'gpt-fullblood', '≤0.50x', 'quality-gate'])
+  })
+
+  test('filters live userModels by modality and family and puts mock options after non-mock', () => {
+    const options = getSampleModelOptions({
+      modality: 'llm',
+      family: 'gpt',
+      sampleModelsMap: {
+        'llm:gpt': 'gpt-5.4',
+        'llm:claude': 'claude-sonnet-4-6',
+      },
+      userModels: [
+        'claude-sonnet-4-6',
+        'gpt-5.4-mock',
+        'gpt-6-astra',
+        'gpt-6.1-sol',
+        'gemini-3.1-pro',
+        'gpt-image-1.5',
+      ],
+    })
+    expect(options.slice(0, 4)).toEqual([
+      'gpt-5.4',
+      'gpt-6-astra',
+      'gpt-6.1-sol',
+      'gpt-5.4-mock',
+    ])
+    expect(options).not.toContain('claude-sonnet-4-6')
+    expect(options).not.toContain('gemini-3.1-pro')
+    expect(options).not.toContain('gpt-image-1.5')
+
+    const gptAllModOptions = getSampleModelOptions({
+      modality: 'all',
+      family: 'gpt',
+      sampleModelsMap: {
+        'llm:gpt': 'gpt-5.4',
+        'embedding:all': 'text-embedding-3-large',
+        'rerank:all': 'BAAI/bge-reranker-v2-m3',
+      },
+      userModels: [
+        'o3-mini-2025-01-31-medium',
+        'gpt-6.1-sol',
+        'gpt-5.6-luna-2026-07-09',
+        'gpt-6-astra',
+      ],
+    })
+    expect(gptAllModOptions).not.toContain('BAAI/bge-reranker-v2-m3')
+    expect(gptAllModOptions.slice(0, 3)).toEqual([
+      'gpt-5.4',
+      'gpt-6-astra',
+      'gpt-6.1-sol',
+    ])
   })
 })

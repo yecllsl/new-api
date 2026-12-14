@@ -384,7 +384,7 @@ describe('Key Selection Workbench', () => {
     )
     await waitFor(() => expect(createdPayloads).toHaveLength(1))
     expect(createdPayloads[0]?.group).toBe('route-cost')
-    expect(createdPayloads[0]?.name).toMatch(/^gpt-cost-[a-z0-9]{4}$/)
+    expect(createdPayloads[0]?.name).toMatch(/^gpt-quality-[a-z0-9]{4}$/)
     expect(createdPayloads[0]?.selection_scope).toMatchObject({
       mode: 'routed',
       modality: 'llm',
@@ -526,8 +526,8 @@ describe('Key Selection Workbench', () => {
     expect(hero).toHaveTextContent('（非计费承诺）')
 
     await user.click(within(hero).getByRole('button', { name: '切换为价格' }))
-    expect(hero).toHaveTextContent('$0.66 – $1.08')
-    expect(hero).toHaveTextContent('$3.30 – $5.40')
+    expect(hero).toHaveTextContent('0.66 – 1.08 积分')
+    expect(hero).toHaveTextContent('3.30 – 5.40 积分')
 
     // Switch to Claude where official_price_per_1m is null
     await user.click(screen.getByTestId('quick-card-claude'))
@@ -541,8 +541,8 @@ describe('Key Selection Workbench', () => {
     expect(domText).not.toMatch(/candidate_count|upstream_group|site_id/i)
   })
 
-  test('handles degraded non-blocking and unavailable create-blocking + relax actions + edit-allowed drift banner', async () => {
-    setupWorkbenchMocks({
+  test('handles degraded non-blocking and unavailable warning without blocking create + relax actions', async () => {
+    const { createdPayloads } = setupWorkbenchMocks({
       previewHandler: (payload) => {
         if (payload.max_rate != null && payload.max_rate < 0.2) {
           return PREVIEW_UNAVAILABLE_CLIPPED
@@ -565,12 +565,30 @@ describe('Key Selection Workbench', () => {
     await waitFor(() =>
       expect(hero).toHaveAttribute('data-status', 'unavailable')
     )
-    expect(createBtn).toBeDisabled()
+    expect(createBtn).toBeEnabled()
     expect(hero).toHaveTextContent('号池容量上限')
+    expect(hero).toHaveTextContent('仍可直接创建')
 
     await user.click(within(hero).getByRole('button', { name: '清空倍率上限' }))
     await waitFor(() => expect(hero).toHaveAttribute('data-status', 'degraded'))
     expect(createBtn).toBeEnabled()
+
+    await user.type(screen.getByLabelText('倍率上限'), '0.1')
+    await waitFor(() =>
+      expect(hero).toHaveAttribute('data-status', 'unavailable')
+    )
+    await user.click(createBtn)
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]).toMatchObject({
+      group: 'route-cost',
+      selection_scope: {
+        mode: 'routed',
+        modality: 'all',
+        family: 'all',
+        max_rate: 0.1,
+        quality_gate: false,
+      },
+    })
   })
 
   test('allows saving in edit mode when preview is unavailable and shows top drift banner', async () => {
@@ -767,11 +785,11 @@ describe('Key Selection Workbench', () => {
     const fastCard = screen.getByTestId('strategy-group-route-fast')
     const baiduCard = screen.getByTestId('strategy-group-baidu')
 
-    expect(costCard).toHaveTextContent('经济')
+    expect(costCard).toHaveTextContent('低价')
     expect(costCard).toHaveTextContent('按零售价从低到高路由')
     expect(costCard.textContent).not.toContain('route-cost')
 
-    expect(qualityCard).toHaveTextContent('打靶保真')
+    expect(qualityCard).toHaveTextContent('防降智')
     expect(qualityCard).toHaveTextContent('仅走降智打靶合格通道')
     expect(qualityCard.textContent).not.toContain('route-cost')
 
@@ -808,9 +826,14 @@ describe('Key Selection Workbench', () => {
     const cacheCard = screen.getByTestId('strategy-group-route-cache')
     const baiduCard = screen.getByTestId('strategy-group-baidu')
 
+    const nameInput = screen
+      .getByTestId('key-selection-workbench')
+      .querySelector('input[name="name"]') as HTMLInputElement
+
     // Initial: 经济 selected (route-cost + quality_gate=false)
     expect(costCard).toHaveAttribute('data-active', 'true')
     expect(qualityCard).toHaveAttribute('data-active', 'false')
+    expect(nameInput.placeholder).toContain('zz-cost-a1b2')
 
     // Click 打靶保真 -> group='route-cost', quality_gate=true
     await user.click(qualityCard)
@@ -818,6 +841,7 @@ describe('Key Selection Workbench', () => {
     expect(costCard).toHaveAttribute('data-active', 'false')
     expect(cacheCard).toHaveAttribute('data-active', 'false')
     expect(baiduCard).toHaveAttribute('data-active', 'false')
+    expect(nameInput.placeholder).toContain('zz-quality-a1b2')
     await waitFor(() =>
       expect(
         previewCalls.some(

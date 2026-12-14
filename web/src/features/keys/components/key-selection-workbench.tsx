@@ -229,6 +229,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
     modality: selection.modality,
     family: selection.family,
     displayTier: selection.displayTier,
+    qualityGate: selection.qualityGate,
     activeOptionId: selection.activeOptionId,
     suffix: 'a1b2',
   })
@@ -566,7 +567,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                       >
                         <span className='zz-strategy-card-top'>
                           <span className='zz-strategy-card-title'>
-                            {group.label}
+                            {isCost ? t('zz.strategyTitleCost') : group.label}
                           </span>
                           {isComingSoon && (
                             <Badge
