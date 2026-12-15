@@ -93,15 +93,8 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeResponse.Type == "error" || (claudeError != nil && (claudeError.Type != "" || claudeError.Message != "")) {
-		errPayload := types.ClaudeError{Type: "api_error", Message: "upstream stream error"}
-		if claudeError != nil {
-			errPayload = *claudeError
-			if errPayload.Type == "" {
-				errPayload.Type = "api_error"
-			}
-		}
-		return types.WithClaudeError(errPayload, http.StatusInternalServerError)
+	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
@@ -279,7 +272,7 @@ func recordClaudeServerToolUse(info *relaycommon.RelayInfo, serverToolUse *dto.C
 	}
 }
 
-func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
 	// Claude input_tokens excludes cache reads and writes, so a fully cached
 	// prompt reports zero input; the prompt is uncounted only when the total
 	// with cache is zero as well. Zero output is uncounted only when content
@@ -308,10 +301,6 @@ func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, clau
 		claudeInfo.Usage.UsageSemantic = "anthropic"
 	}
 	relayconvert.FinalizeClaudeStreamBillingUsage(claudeInfo)
-}
-
-func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	completeClaudeStreamUsage(c, info, claudeInfo)
 
 	if info.RelayFormat == types.RelayFormatClaude {
 		//
@@ -359,12 +348,6 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	})
 	info.StreamStatus.RequireTerminal()
 	if err != nil {
-		if info.StreamStatus != nil && info.StreamStatus.ResponseFailed() && helper.HasBusinessResponseWritten(c) {
-			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
-			helper.StreamErrorData(c, info.RelayFormat, err)
-			completeClaudeStreamUsage(c, info, claudeInfo)
-			return claudeInfo.Usage, nil
-		}
 		return nil, err
 	}
 
@@ -378,15 +361,8 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeResponse.Type == "error" || (claudeError != nil && (claudeError.Type != "" || claudeError.Message != "")) {
-		errPayload := types.ClaudeError{Type: "api_error", Message: "upstream stream error"}
-		if claudeError != nil {
-			errPayload = *claudeError
-			if errPayload.Type == "" {
-				errPayload.Type = "api_error"
-			}
-		}
-		return types.WithClaudeError(errPayload, http.StatusInternalServerError)
+	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(claudeResponse.Model)
 	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)

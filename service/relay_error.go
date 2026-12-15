@@ -1,9 +1,7 @@
 package service
 
 import (
-	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,53 +15,6 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
-
-var selectionScopeErrorCodes = map[string]struct{}{
-	"selection_scope_header_missing":   {},
-	"selection_scope_rate_filtered":    {},
-	"selection_scope_tier_unavailable": {},
-	"selection_scope_unavailable":      {},
-	"quality_route_unavailable":        {},
-	"clipped_by_quality_gate":          {},
-}
-
-func isSelectionScopeErrorCode(code string) bool {
-	if code == "" {
-		return false
-	}
-	_, ok := selectionScopeErrorCodes[strings.TrimSpace(code)]
-	return ok
-}
-
-// IsSelectionScopeError reports whether err carries one of the 6 structured
-// selection-scope / quality-gate rejection codes. Generic HTTP 422 errors or
-// free-form error messages never match.
-func IsSelectionScopeError(err *types.NewAPIError) bool {
-	for depth := 0; err != nil && depth < 4; depth++ {
-		if isSelectionScopeErrorCode(string(err.GetErrorCode())) {
-			return true
-		}
-		switch relayErr := err.RelayError.(type) {
-		case types.OpenAIError:
-			if isSelectionScopeErrorCode(relayErr.Type) {
-				return true
-			}
-			if codeStr, ok := relayErr.Code.(string); ok && isSelectionScopeErrorCode(codeStr) {
-				return true
-			}
-		case types.ClaudeError:
-			if isSelectionScopeErrorCode(relayErr.Type) {
-				return true
-			}
-		}
-		var inner *types.NewAPIError
-		if !errors.As(err.Unwrap(), &inner) || inner == err {
-			break
-		}
-		err = inner
-	}
-	return false
-}
 
 // hasBusinessResponseWritten reports whether actual business response bytes or
 // headers have already been written to the client. Keepalive-only writers
@@ -95,9 +46,6 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	}
 	if hasBusinessResponseWritten(c) {
 		return PolicyDecision{Action: "stop", Reason: "response_already_written", Source: "system"}
-	}
-	if IsSelectionScopeError(err) {
-		return PolicyDecision{Action: "stop", Reason: "selection_scope_rejected", Source: "selection_scope"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource

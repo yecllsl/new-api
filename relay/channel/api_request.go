@@ -362,64 +362,6 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
-func deleteHeaderCaseInsensitive(header http.Header, name string) {
-	if header == nil {
-		return
-	}
-	header.Del(name)
-	for k := range header {
-		if strings.EqualFold(k, name) {
-			delete(header, k)
-		}
-	}
-}
-
-// ApplyZZInternalHeaders enforces authoritative outbound X-ZZ-Scope-Mode,
-// X-ZZ-Selection-Scope passthrough and server-generated x-litellm-call-id
-// AFTER all channel header_override rules so neither client headers nor
-// channel overrides can tamper with them.
-func ApplyZZInternalHeaders(c *gin.Context, info *common.RelayInfo, header http.Header) {
-	if header == nil {
-		return
-	}
-	deleteHeaderCaseInsensitive(header, "X-ZZ-Scope-Mode")
-	deleteHeaderCaseInsensitive(header, "X-ZZ-Selection-Scope")
-	deleteHeaderCaseInsensitive(header, "X-Litellm-Call-Id")
-	deleteHeaderCaseInsensitive(header, "X-Routing-Strategy")
-
-	var scopeMode, selectionScope string
-	if info != nil {
-		scopeMode, selectionScope = info.EffectiveZZScopeHeaders(c)
-	} else if c != nil && c.Request != nil {
-		scopeMode = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Scope-Mode"))
-		selectionScope = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Selection-Scope"))
-	}
-	if scopeMode != "" {
-		header.Set("X-ZZ-Scope-Mode", scopeMode)
-	}
-	if selectionScope != "" {
-		header.Set("X-ZZ-Selection-Scope", selectionScope)
-	}
-
-	var reqID string
-	if c != nil {
-		reqID = strings.TrimSpace(c.GetString(common2.RequestIdKey))
-	}
-	if reqID == "" && info != nil {
-		reqID = strings.TrimSpace(info.RequestId)
-	}
-	if reqID == "" {
-		reqID = common2.NewRequestId()
-	}
-	if c != nil && c.GetString(common2.RequestIdKey) == "" {
-		c.Set(common2.RequestIdKey, reqID)
-	}
-	if info != nil && info.RequestId == "" {
-		info.RequestId = reqID
-	}
-	header.Set("X-Litellm-Call-Id", reqID)
-}
-
 // RequestSigner is an adaptor that signs every upstream request it sends.
 // The request senders call it last, after the header overrides; it may
 // change only the headers and the URL query.
@@ -661,6 +603,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
 		c.Set(common2.UpstreamRequestIdKey, upID)
+	}
+	if !isInternalZZProxyChannel(info) {
+		deleteHeaderCaseInsensitive(resp.Header, "X-ZZ-No-Retry")
 	}
 	if info != nil && info.ChannelMeta != nil && info.ChannelSetting.UpstreamCostBilling {
 		info.UpstreamBilling = common.ParseLitellmBillingHeaders(resp.Header, info.IsStream)

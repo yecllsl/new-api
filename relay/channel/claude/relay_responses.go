@@ -68,13 +68,6 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		return sendResponsesEvent(event.Type, event.Payload)
 	}
-	stopStream := func(sr *helper.StreamResult, err *types.NewAPIError) {
-		if err == nil {
-			sr.Stop(nil)
-			return
-		}
-		sr.Stop(err)
-	}
 	failResponsesStream := func(err error) bool {
 		failureResults, handled := state.FailResponsesStream("server_error", err.Error(), "")
 		if !handled {
@@ -86,7 +79,6 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			}
 		}
 		streamFailed = true
-		info.StreamStatus.MarkFailed("server_error", "server_error", http.StatusInternalServerError)
 		return true
 	}
 
@@ -97,28 +89,20 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			if failResponsesStream(err) {
 				// A nil streamErr here is intentional: the protocol-level failure
 				// event was delivered, so only the scanner needs to stop.
-				stopStream(sr, streamErr)
+				sr.Stop(streamErr)
 				return
 			}
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-			stopStream(sr, streamErr)
+			sr.Stop(streamErr)
 			return
 		}
-		if claudeError := claudeResponse.GetClaudeError(); claudeResponse.Type == "error" || (claudeError != nil && (claudeError.Type != "" || claudeError.Message != "")) {
-			errPayload := types.ClaudeError{Type: "api_error", Message: "upstream stream error"}
-			if claudeError != nil {
-				errPayload = *claudeError
-				if errPayload.Type == "" {
-					errPayload.Type = "api_error"
-				}
-			}
-			if failResponsesStream(fmt.Errorf("%s", errPayload.Message)) {
-				info.StreamStatus.MarkFailed(errPayload.Type, errPayload.Type, http.StatusInternalServerError)
-				stopStream(sr, streamErr)
+		if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
+			if failResponsesStream(fmt.Errorf("%s", claudeError.Message)) {
+				sr.Stop(streamErr)
 				return
 			}
-			streamErr = types.WithClaudeError(errPayload, http.StatusInternalServerError)
-			stopStream(sr, streamErr)
+			streamErr = types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+			sr.Stop(streamErr)
 			return
 		}
 
@@ -140,16 +124,16 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		hostedEvents, consumed, err := hostedBridge.Convert(&claudeResponse, state)
 		if err != nil {
 			if failResponsesStream(err) {
-				stopStream(sr, streamErr)
+				sr.Stop(streamErr)
 				return
 			}
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
-			stopStream(sr, streamErr)
+			sr.Stop(streamErr)
 			return
 		}
 		for _, event := range hostedEvents {
 			if !sendResponsesEvent(event.Type, event.Payload) {
-				stopStream(sr, streamErr)
+				sr.Stop(streamErr)
 				return
 			}
 		}
@@ -160,43 +144,25 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &claudeResponse)
 		if err != nil {
 			if failResponsesStream(err) {
-				stopStream(sr, streamErr)
+				sr.Stop(streamErr)
 				return
 			}
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
-			stopStream(sr, streamErr)
+			sr.Stop(streamErr)
 			return
 		}
 		for _, result := range results {
 			if !sendResult(result) {
-				stopStream(sr, streamErr)
+				sr.Stop(streamErr)
 				return
 			}
 		}
 	})
-	info.StreamStatus.RequireTerminal()
 	if streamErr != nil {
 		return nil, streamErr
 	}
-	if streamFailed || (info.StreamStatus != nil && info.StreamStatus.ResponseFailed()) {
-		// The client received response.failed: do not emit response.completed.
-		if claudeInfo.ResponseText.Len() == 0 {
-			return &dto.Usage{}, nil
-		}
-		completeClaudeStreamUsage(c, info, claudeInfo)
+	if streamFailed {
 		return claudeInfo.Usage, nil
-	}
-	if info.StreamStatus != nil {
-		snap := info.StreamStatus.OutcomeSnapshot()
-		if snap.Response == relaycommon.ResponseOutcomeUnknown &&
-			(snap.EndReason == relaycommon.StreamEndReasonEOF ||
-				snap.EndReason == relaycommon.StreamEndReasonTimeout ||
-				snap.EndReason == relaycommon.StreamEndReasonScannerErr ||
-				snap.EndReason == relaycommon.StreamEndReasonPanic) {
-			// Abrupt upstream truncation without message_stop: do not synthesize response.completed.
-			completeClaudeStreamUsage(c, info, claudeInfo)
-			return claudeInfo.Usage, nil
-		}
 	}
 
 	HandleStreamFinalResponse(c, info, claudeInfo)

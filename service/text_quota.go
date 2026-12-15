@@ -1,7 +1,6 @@
 package service
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -414,17 +413,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	upstreamStreamFailed := isRelayUpstreamStreamFailure(relayInfo)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
-	if relayInfo != nil && relayInfo.ChannelMeta != nil && relayInfo.ChannelSetting.UpstreamCostBilling {
-		if Is1RFullTextBillingWhitelist(relayInfo) {
-			if result := Settle1RFullUpstreamCost(ctx, relayInfo, billingUsage, summary.Quota); result != nil {
-				summary.UpstreamBilling = result
-				summary.Quota = result.Quota
-				noteQuotaClamp(relayInfo, result.Clamp)
-			}
-		} else {
-			summary.NonWhitelistExcluded = true
-		}
-	}
+	apply1RFullUpstreamBilling(ctx, relayInfo, billingUsage, &summary)
 
 	if upstreamStreamFailed {
 		summary.FixedPriceBilling = false
@@ -600,10 +589,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
-	if summary.UpstreamBilling != nil && summary.UpstreamBilling.PendingMeta != nil {
-		if err := EnqueuePendingBillingEvidence(GetBillingEvidenceRedisClient(), *summary.UpstreamBilling.PendingMeta); err != nil {
-			logger.LogError(ctx, fmt.Sprintf("1R-Full enqueue pending_evidence failed: request_id=%s err=%v", summary.UpstreamBilling.PendingMeta.RequestID, err))
-		}
-	}
+	enqueuePendingBillingIfNeeded(ctx, summary)
 	relayInfo.PerformanceOutputTokens = int64(summary.CompletionTokens)
 }

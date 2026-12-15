@@ -86,22 +86,31 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	noRetry := false
+	for k, vals := range resp.Header {
+		if strings.EqualFold(k, "X-ZZ-No-Retry") {
+			for _, v := range vals {
+				if strings.TrimSpace(v) == "1" {
+					noRetry = true
+					break
+				}
+			}
+		}
+		if noRetry {
+			break
+		}
+	}
+	defer func() {
+		if noRetry && newApiErr != nil {
+			types.ErrOptionWithSkipRetry()(newApiErr)
+		}
+	}()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return
 	}
 	CloseResponseBodyGracefully(resp)
-	scopeCode := strings.TrimSpace(resp.Header.Get("X-ZZ-Scope-Error-Code"))
-	if scopeCode == "" {
-		for k, vals := range resp.Header {
-			if strings.EqualFold(k, "X-ZZ-Scope-Error-Code") && len(vals) > 0 {
-				scopeCode = strings.TrimSpace(vals[0])
-				break
-			}
-		}
-	}
-	hasScopeHeader := isSelectionScopeErrorCode(scopeCode)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
@@ -114,41 +123,19 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 
 	err = common.Unmarshal(responseBody, &errResponse)
 	if err != nil {
-		var msg string
 		if showBodyWhenFail {
-			msg = buildErrWithBody("").Error()
+			newApiErr.Err = buildErrWithBody("")
 		} else {
 			logger.LogError(ctx, common.LogText("bad response status code %d, body: %s", resp.StatusCode, responseBodyPreview))
-			msg = fmt.Sprintf("bad response status code %d", resp.StatusCode)
+			newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		}
-		if hasScopeHeader {
-			newApiErr = types.WithOpenAIError(types.OpenAIError{
-				Message: msg,
-				Type:    scopeCode,
-				Code:    scopeCode,
-			}, resp.StatusCode)
-			return
-		}
-		newApiErr.Err = errors.New(msg)
 		return
 	}
 
 	if common.GetJsonType(errResponse.Error) == "object" {
 		// General format error (OpenAI, Anthropic, Gemini, etc.)
 		oaiError := errResponse.TryToOpenAIError()
-		if oaiError == nil {
-			var parsed types.OpenAIError
-			if uErr := common.Unmarshal(errResponse.Error, &parsed); uErr == nil && (hasScopeHeader || isSelectionScopeErrorCode(parsed.Type)) {
-				oaiError = &parsed
-			}
-		}
 		if oaiError != nil {
-			if hasScopeHeader {
-				oaiError.Code = scopeCode
-				oaiError.Type = scopeCode
-			} else if isSelectionScopeErrorCode(oaiError.Type) && oaiError.Code == nil {
-				oaiError.Code = oaiError.Type
-			}
 			newApiErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
 			if showBodyWhenFail {
 				newApiErr.Err = buildErrWithBody(newApiErr.Error())
@@ -162,15 +149,7 @@ func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFai
 		// raw body so the upstream failure remains diagnosable.
 		logger.LogError(ctx, common.LogText("bad response status code %d with empty error message, body: %s", resp.StatusCode, responseBodyPreview))
 	}
-	if hasScopeHeader {
-		newApiErr = types.WithOpenAIError(types.OpenAIError{
-			Message: message,
-			Type:    scopeCode,
-			Code:    scopeCode,
-		}, resp.StatusCode)
-	} else {
-		newApiErr = types.NewOpenAIError(errors.New(message), types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
-	}
+	newApiErr = types.NewOpenAIError(errors.New(message), types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 	if showBodyWhenFail {
 		newApiErr.Err = buildErrWithBody(newApiErr.Error())
 	}

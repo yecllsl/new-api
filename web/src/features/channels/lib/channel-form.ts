@@ -699,31 +699,53 @@ export function transformChannelToFormDefaults(
  * Build the setting JSON string from form extra settings
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
-  const settingObj: Record<string, unknown> = {
-    task_plugin_key:
-      formData.type === CHANNEL_TYPE_TASK_PLUGIN
-        ? formData.task_plugin_key?.trim() || ''
-        : undefined,
-    task_extend_plugin_keys:
-      formData.type === CHANNEL_TYPE_NEW_API &&
-      formData.task_extend_plugin_keys?.length
-        ? formData.task_extend_plugin_keys
-        : undefined,
-    request_plugins: formData.request_plugins?.length
-      ? formData.request_plugins
-      : undefined,
-    force_format: formData.force_format || false,
-    thinking_to_content: formData.thinking_to_content || false,
-    proxy: formData.proxy?.trim() || '',
-    pass_through_body_enabled: formData.pass_through_body_enabled === true,
-    // A plugin channel shows the switch only when its plugin can serve it.
-    responses_websocket_enabled:
-      (supportsResponsesWebSocket(formData.type) ||
-        formData.type === CHANNEL_TYPE_TASK_PLUGIN) &&
-      formData.responses_websocket_enabled === true,
-    system_prompt: formData.system_prompt || '',
-    system_prompt_override: formData.system_prompt_override || false,
+  let settingObj: Record<string, unknown> = {}
+
+  if (formData.setting?.trim()) {
+    try {
+      const parsed = JSON.parse(formData.setting)
+      if (isJsonObjectValue(parsed)) {
+        settingObj = { ...parsed }
+      }
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error('Failed to parse existing setting:', error)
+    }
   }
+
+  if (formData.type === CHANNEL_TYPE_TASK_PLUGIN) {
+    settingObj.task_plugin_key = formData.task_plugin_key?.trim() || ''
+  } else {
+    delete settingObj.task_plugin_key
+  }
+
+  if (
+    formData.type === CHANNEL_TYPE_NEW_API &&
+    formData.task_extend_plugin_keys?.length
+  ) {
+    settingObj.task_extend_plugin_keys = formData.task_extend_plugin_keys
+  } else {
+    delete settingObj.task_extend_plugin_keys
+  }
+
+  if (formData.request_plugins?.length) {
+    settingObj.request_plugins = formData.request_plugins
+  } else {
+    delete settingObj.request_plugins
+  }
+
+  settingObj.force_format = formData.force_format || false
+  settingObj.thinking_to_content = formData.thinking_to_content || false
+  settingObj.proxy = formData.proxy?.trim() || ''
+  settingObj.pass_through_body_enabled =
+    formData.pass_through_body_enabled === true
+  // A plugin channel shows the switch only when its plugin can serve it.
+  settingObj.responses_websocket_enabled =
+    (supportsResponsesWebSocket(formData.type) ||
+      formData.type === CHANNEL_TYPE_TASK_PLUGIN) &&
+    formData.responses_websocket_enabled === true
+  settingObj.system_prompt = formData.system_prompt || ''
+  settingObj.system_prompt_override = formData.system_prompt_override || false
 
   const protocol = normalizeHttpProtocol(formData.http_protocol)
   const shards =
@@ -734,11 +756,20 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   // Omit defaults so unchanged channels keep equivalent JSON.
   if (protocol === HTTP_PROTOCOL_HTTP1) {
     settingObj.http_protocol = HTTP_PROTOCOL_HTTP1
-  } else if (shards > 1) {
-    settingObj.http2_connection_shards = shards
+    delete settingObj.http2_connection_shards
+  } else {
+    delete settingObj.http_protocol
+    if (shards > 1) {
+      settingObj.http2_connection_shards = shards
+    } else {
+      delete settingObj.http2_connection_shards
+    }
   }
+
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
+  } else {
+    delete settingObj.tls_insecure_skip_verify
   }
 
   return JSON.stringify(settingObj)

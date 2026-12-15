@@ -468,104 +468,58 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	}, nil
 }
 
-// WaitForFailoverUserPaysEvidence checks zz:billing:ev:{reqID} immediately (0ms
-// short-circuit when the key already exists) and only subscribes up to timeout
-// when Redis returns redis.Nil.
-func WaitForFailoverUserPaysEvidence(rdb *redis.Client, reqID string, timeout time.Duration) (*BillingEvidence, error) {
-	if rdb == nil || strings.TrimSpace(reqID) == "" {
-		return nil, nil
-	}
-	evKey := BillingEvidenceKeyPrefix + reqID
-	notifyCh := BillingNotifyChannelPrefix + reqID
-
-	getOnce := func(ctx context.Context) (*BillingEvidence, error, bool) {
-		val, err := rdb.Get(ctx, evKey).Result()
-		if err != nil {
-			if errors.Is(err, redis.Nil) {
-				return nil, nil, false
-			}
-			return nil, nil, true
-		}
-		ev, vErr := ValidateBillingEvidence([]byte(val), reqID)
-		return ev, vErr, true
-	}
-
-	if ev, err, found := getOnce(context.Background()); found || timeout <= 0 {
-		return ev, err
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	pubsub := rdb.Subscribe(ctx, notifyCh)
-	defer func() { _ = pubsub.Close() }()
-	_, _ = pubsub.ReceiveTimeout(ctx, 50*time.Millisecond)
-
-	if ev, err, found := getOnce(ctx); found {
-		return ev, err
-	}
-	msgCh := pubsub.Channel()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, nil
-		case _, ok := <-msgCh:
-			if !ok {
-				return nil, nil
-			}
-			if ev, err, found := getOnce(ctx); found {
-				return ev, err
-			}
-		}
-	}
-}
-
-// WaitForBillingEvidence fetches zz:billing:ev:{reqID} and, if not finalized yet,
-// subscribes to zz:billing:notify:{reqID} for a bounded wait duration.
-func WaitForBillingEvidence(rdb *redis.Client, reqID string, timeout time.Duration) (*BillingEvidence, error, bool) {
+func waitForBillingEvidenceInternal(
+	rdb *redis.Client,
+	reqID string,
+	timeout time.Duration,
+	receiveTimeout time.Duration,
+	failoverModeOnly bool,
+) (*BillingEvidence, error, bool) {
 	if rdb == nil || strings.TrimSpace(reqID) == "" {
 		return nil, nil, true
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 
 	evKey := BillingEvidenceKeyPrefix + reqID
 	notifyCh := BillingNotifyChannelPrefix + reqID
 
 	var lastNonFinal *BillingEvidence
-	tryGet := func() (*BillingEvidence, error, bool) {
+	tryGet := func(ctx context.Context) (*BillingEvidence, error, bool) {
 		val, err := rdb.Get(ctx, evKey).Result()
 		if err != nil {
 			if errors.Is(err, redis.Nil) {
 				return nil, nil, false
 			}
-			return nil, nil, false
+			return nil, nil, failoverModeOnly
 		}
 		ev, vErr := ValidateBillingEvidence([]byte(val), reqID)
 		if vErr != nil {
 			return nil, vErr, true
 		}
-		if ev.CostFinalized || ev.Status == "partial" {
+		if failoverModeOnly || ev.CostFinalized || ev.Status == "partial" {
 			return ev, nil, true
 		}
 		lastNonFinal = ev
 		return nil, nil, false
 	}
 
-	if ev, err, done := tryGet(); done {
+	// Initial check uses Background so timeout <= 0 still performs a 0ms Redis GET.
+	if ev, err, done := tryGet(context.Background()); done {
 		return ev, err, false
 	}
 	if timeout <= 0 {
 		return lastNonFinal, nil, true
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
 	pubsub := rdb.Subscribe(ctx, notifyCh)
 	defer func() { _ = pubsub.Close() }()
 	// Wait briefly for subscription confirmation so we don't miss notifications.
-	_, _ = pubsub.ReceiveTimeout(ctx, 100*time.Millisecond)
+	_, _ = pubsub.ReceiveTimeout(ctx, receiveTimeout)
 
 	// Re-check after subscribing to close any GET -> SUBSCRIBE race window.
-	if ev, err, done := tryGet(); done {
+	if ev, err, done := tryGet(ctx); done {
 		return ev, err, false
 	}
 
@@ -578,11 +532,25 @@ func WaitForBillingEvidence(rdb *redis.Client, reqID string, timeout time.Durati
 			if !ok {
 				return lastNonFinal, nil, true
 			}
-			if ev, err, done := tryGet(); done {
+			if ev, err, done := tryGet(ctx); done {
 				return ev, err, false
 			}
 		}
 	}
+}
+
+// WaitForFailoverUserPaysEvidence checks zz:billing:ev:{reqID} immediately (0ms
+// short-circuit when the key already exists) and only subscribes up to timeout
+// when Redis returns redis.Nil.
+func WaitForFailoverUserPaysEvidence(rdb *redis.Client, reqID string, timeout time.Duration) (*BillingEvidence, error) {
+	ev, err, _ := waitForBillingEvidenceInternal(rdb, reqID, timeout, 50*time.Millisecond, true)
+	return ev, err
+}
+
+// WaitForBillingEvidence fetches zz:billing:ev:{reqID} and, if not finalized yet,
+// subscribes to zz:billing:notify:{reqID} for a bounded wait duration.
+func WaitForBillingEvidence(rdb *redis.Client, reqID string, timeout time.Duration) (*BillingEvidence, error, bool) {
+	return waitForBillingEvidenceInternal(rdb, reqID, timeout, 100*time.Millisecond, false)
 }
 
 func cleanupExpiredInMemoryClaimsLocked(now time.Time) {

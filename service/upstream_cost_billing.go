@@ -8,9 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
-	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 )
@@ -41,59 +39,7 @@ type UpstreamCostBillingResult struct {
 // including 5m/1h/12h cache_write & cache_read). Image/Audio/Video/WSS/Embedding/
 // Rerank/Tools are explicitly excluded from Phase 1 exact billing.
 func Is1RFullTextBillingWhitelist(relayInfo *relaycommon.RelayInfo) bool {
-	if relayInfo == nil {
-		return false
-	}
-	if relayInfo.IsGeminiBatchEmbedding {
-		return false
-	}
-	switch relayInfo.RelayMode {
-	case relayconstant.RelayModeEmbeddings,
-		relayconstant.RelayModeImagesGenerations,
-		relayconstant.RelayModeImagesEdits,
-		relayconstant.RelayModeAudioSpeech,
-		relayconstant.RelayModeAudioTranscription,
-		relayconstant.RelayModeAudioTranslation,
-		relayconstant.RelayModeVideoFetchByID,
-		relayconstant.RelayModeVideoSubmit,
-		relayconstant.RelayModeRerank,
-		relayconstant.RelayModeRealtime,
-		relayconstant.RelayModeAlphaSearch,
-		relayconstant.RelayModeToolsSearch,
-		relayconstant.RelayModeToolsFetch,
-		relayconstant.RelayModeModerations:
-		return false
-	}
-	switch relayInfo.RelayFormat {
-	case types.RelayFormatOpenAIImage,
-		types.RelayFormatOpenAIAudio,
-		types.RelayFormatOpenAIRealtime,
-		types.RelayFormatEmbedding,
-		types.RelayFormatRerank,
-		types.RelayFormatOpenAIAlphaSearch:
-		return false
-	}
-	lowerPath := strings.ToLower(relayInfo.RequestURLPath)
-	if strings.Contains(lowerPath, "embedcontent") {
-		return false
-	}
-	switch relayInfo.RelayFormat {
-	case types.RelayFormatOpenAI,
-		types.RelayFormatOpenAIResponses,
-		types.RelayFormatOpenAIResponsesCompaction,
-		types.RelayFormatClaude,
-		types.RelayFormatGemini:
-		return true
-	}
-	switch relayInfo.RelayMode {
-	case relayconstant.RelayModeChatCompletions,
-		relayconstant.RelayModeCompletions,
-		relayconstant.RelayModeResponses,
-		relayconstant.RelayModeResponsesCompact,
-		relayconstant.RelayModeGemini:
-		return true
-	}
-	return false
+	return relaycommon.Is1RFullTextBillingWhitelist(relayInfo)
 }
 
 // isNormalStreamTermination reports whether StreamStatus recorded an explicit
@@ -499,4 +445,32 @@ func AppendUpstreamCostLogInfo(
 // PostTextConsumeQuota so 1R-Full upstream-cost settlements are never overwritten.
 func TieredSettleAllowed(originUsage *dto.Usage, summary textQuotaSummary) bool {
 	return originUsage != nil && summary.UpstreamBilling == nil
+}
+
+func apply1RFullUpstreamBilling(
+	ctx *gin.Context,
+	relayInfo *relaycommon.RelayInfo,
+	billingUsage *dto.Usage,
+	summary *textQuotaSummary,
+) {
+	if summary == nil || relayInfo == nil || relayInfo.ChannelMeta == nil || !relayInfo.ChannelSetting.UpstreamCostBilling {
+		return
+	}
+	if !Is1RFullTextBillingWhitelist(relayInfo) {
+		summary.NonWhitelistExcluded = true
+		return
+	}
+	if result := Settle1RFullUpstreamCost(ctx, relayInfo, billingUsage, summary.Quota); result != nil {
+		summary.UpstreamBilling = result
+		summary.Quota = result.Quota
+		noteQuotaClamp(relayInfo, result.Clamp)
+	}
+}
+
+func enqueuePendingBillingIfNeeded(ctx *gin.Context, summary textQuotaSummary) {
+	if summary.UpstreamBilling != nil && summary.UpstreamBilling.PendingMeta != nil {
+		if err := EnqueuePendingBillingEvidence(GetBillingEvidenceRedisClient(), *summary.UpstreamBilling.PendingMeta); err != nil {
+			logger.LogError(ctx, fmt.Sprintf("1R-Full enqueue pending_evidence failed: request_id=%s err=%v", summary.UpstreamBilling.PendingMeta.RequestID, err))
+		}
+	}
 }

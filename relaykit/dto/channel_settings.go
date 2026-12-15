@@ -39,6 +39,10 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+	// ManagedBy identifies automated control-plane ownership (e.g. "gateway-sync").
+	ManagedBy string `json:"managed_by,omitempty"`
+	// ManagedVersion tracks the schema/sync generation for managed channels.
+	ManagedVersion int `json:"managed_version,omitempty"`
 	// UpstreamCostBilling enables 1R-Full upstream-cost billing via LiteLLM
 	// Redis final evidence for this channel.
 	UpstreamCostBilling bool `json:"upstream_cost_billing,omitempty"`
