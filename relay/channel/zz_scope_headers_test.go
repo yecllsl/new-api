@@ -245,3 +245,51 @@ func TestDoApiRequest_InternalGeneratesAuthoritativeCallIDWhenRequestIdEmpty(t *
 	assert.Equal(t, ctx.GetString(common2.RequestIdKey), callID)
 	assert.Equal(t, info.RequestId, callID)
 }
+
+func TestDoRequest_ExternalDirectChannelStripsInternalHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var gotHeaders http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{}`))
+
+	info := relaycommon.GenRelayInfoOpenAI(ctx, nil)
+	info.ChannelMeta = &relaycommon.ChannelMeta{
+		ChannelSetting: dto.ChannelSettings{
+			ManagedBy:           "",
+			UpstreamCostBilling: false,
+		},
+	}
+
+	req, err := http.NewRequest(http.MethodPost, upstream.URL+"/v1/chat/completions", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	req.Header.Set("X-ZZ-Scope-Mode", "scoped")
+	req.Header["x-zz-selection-scope"] = []string{`{"mode":"routed"}`}
+	req.Header.Set("X-Routing-Strategy", "override-strategy")
+	req.Header["x-litellm-call-id"] = []string{"forged-call-id"}
+	req.Header.Set("X-Custom-Keep", "ok")
+
+	resp, err := DoRequest(ctx, req, info)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	assert.Empty(t, gotHeaders.Get("X-ZZ-Scope-Mode"))
+	assert.Empty(t, gotHeaders.Get("X-ZZ-Selection-Scope"))
+	assert.Empty(t, gotHeaders.Get("X-Routing-Strategy"))
+	assert.Empty(t, gotHeaders.Get("X-Litellm-Call-Id"))
+	for k := range gotHeaders {
+		assert.False(t, strings.EqualFold(k, "X-ZZ-Scope-Mode"))
+		assert.False(t, strings.EqualFold(k, "X-ZZ-Selection-Scope"))
+		assert.False(t, strings.EqualFold(k, "X-Routing-Strategy"))
+		assert.False(t, strings.EqualFold(k, "X-Litellm-Call-Id"))
+	}
+	assert.Equal(t, "ok", gotHeaders.Get("X-Custom-Keep"))
+}

@@ -29,6 +29,16 @@ func deleteHeaderCaseInsensitive(header http.Header, name string) {
 	}
 }
 
+func stripZZInternalHeaders(header http.Header) {
+	if header == nil {
+		return
+	}
+	deleteHeaderCaseInsensitive(header, "X-ZZ-Scope-Mode")
+	deleteHeaderCaseInsensitive(header, "X-ZZ-Selection-Scope")
+	deleteHeaderCaseInsensitive(header, "X-Litellm-Call-Id")
+	deleteHeaderCaseInsensitive(header, "X-Routing-Strategy")
+}
+
 // ApplyZZInternalHeaders strips client/override-forged internal routing headers
 // on every channel and, for internal ZZ proxy channels (ManagedBy == "gateway-sync"
 // or UpstreamCostBilling == true), injects authoritative X-ZZ-Scope-Mode,
@@ -37,10 +47,7 @@ func ApplyZZInternalHeaders(c *gin.Context, info *common.RelayInfo, header http.
 	if header == nil {
 		return
 	}
-	deleteHeaderCaseInsensitive(header, "X-ZZ-Scope-Mode")
-	deleteHeaderCaseInsensitive(header, "X-ZZ-Selection-Scope")
-	deleteHeaderCaseInsensitive(header, "X-Litellm-Call-Id")
-	deleteHeaderCaseInsensitive(header, "X-Routing-Strategy")
+	stripZZInternalHeaders(header)
 
 	if !isInternalZZProxyChannel(info) {
 		return
