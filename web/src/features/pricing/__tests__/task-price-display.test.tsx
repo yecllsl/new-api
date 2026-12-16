@@ -51,7 +51,7 @@ it('shows an explicit free request price alongside token prices with distinct un
       matchedTierLabel='free'
     />
   )
-  expect(screen.getAllByText('$0/request').length).toBeGreaterThan(0)
+  expect(screen.getAllByText('0 积分/request').length).toBeGreaterThan(0)
   expect(screen.getAllByText('Input / 1M token').length).toBeGreaterThan(0)
   expect(screen.getAllByText('Price per request').length).toBeGreaterThan(0)
 })
@@ -147,8 +147,8 @@ it('shows nested task conditions and prices in detail and group tables without a
   expect(
     screen.getAllByText(/resolution: 768P · Outside these times:/).length
   ).toBeGreaterThan(0)
-  expect(screen.getByText('$0.072 – $0.15')).toBeVisible()
-  expect(screen.getAllByText('$0.24').length).toBeGreaterThan(0)
+  expect(screen.getByText('0.072 积分 – 0.15 积分')).toBeVisible()
+  expect(screen.getAllByText('0.24 积分').length).toBeGreaterThan(0)
   expect(screen.queryByText('Matched')).not.toBeInTheDocument()
 })
 
@@ -218,8 +218,8 @@ it.each([false, true])(
     expect(screen.getAllByText(configured ? '/ 张' : '张')).toHaveLength(2)
     expect(screen.queryByText('image_count')).not.toBeInTheDocument()
     if (configured) {
-      expect(screen.getByText('$0.2')).toBeVisible()
-      expect(screen.getByText('$0.4')).toBeVisible()
+      expect(screen.getByText('0.2 积分')).toBeVisible()
+      expect(screen.getByText('0.4 积分')).toBeVisible()
     }
   }
 )
@@ -332,8 +332,8 @@ it('shows one standard task price and a localized group price without duplicate 
   expect(screen.queryByText('Tiered price table')).not.toBeInTheDocument()
   expect(screen.queryByText('Dynamic Pricing')).not.toBeInTheDocument()
   expect(screen.queryByText('music')).not.toBeInTheDocument()
-  expect(screen.getByText('$0.22')).toBeVisible()
-  expect(screen.getByText('$0.44')).toBeVisible()
+  expect(screen.getByText('0.22 积分')).toBeVisible()
+  expect(screen.getByText('0.44 积分')).toBeVisible()
   await act(() => i18next.changeLanguage('zhCN'))
   expect(screen.getAllByText('生成歌曲单价', { exact: false })).toHaveLength(2)
   await act(() => i18next.changeLanguage('fr'))
@@ -503,8 +503,8 @@ it('uses the same recharge conversion and token unit in task condition prices', 
       }}
     />
   )
-  expect(screen.getAllByText('$5/1M token')).toHaveLength(2)
-  expect(screen.getAllByText('$3/1M token')).toHaveLength(2)
+  expect(screen.getAllByText('5 积分/1M token')).toHaveLength(2)
+  expect(screen.getAllByText('3 积分/1M token')).toHaveLength(2)
 })
 
 it('switches provider group prices, localized conditions and examples, and shows unconfigured providers', async () => {
@@ -590,7 +590,7 @@ it('switches provider group prices, localized conditions and examples, and shows
   expect(alpha).toHaveAttribute('aria-selected', 'true')
   let panel = screen.getByRole('tabpanel', { name: 'Alpha' })
   expect(within(panel).getByText('Alpha sample')).toBeVisible()
-  expect(within(panel).getByText('$0.8')).toBeVisible()
+  expect(within(panel).getByText('0.8 积分')).toBeVisible()
   await user.click(alpha)
   await user.keyboard('{ArrowRight}')
   expect(screen.getByRole('tab', { name: 'Beta' })).toHaveFocus()
@@ -603,8 +603,8 @@ it('switches provider group prices, localized conditions and examples, and shows
   expect(within(panel).getByText('Beta sample')).toBeVisible()
   expect(within(panel).queryByText('Alpha sample')).not.toBeInTheDocument()
   expect(within(panel).getByText('Professional mode')).toBeVisible()
-  expect(within(panel).getByText('$3')).toBeVisible()
-  expect(within(panel).getByText('$6')).toBeVisible()
+  expect(within(panel).getByText('3 积分')).toBeVisible()
+  expect(within(panel).getByText('6 积分')).toBeVisible()
   await act(() => i18next.changeLanguage('zhCN'))
   expect(within(panel).getByText('专业模式')).toBeVisible()
   await act(() => i18next.changeLanguage('en'))
@@ -618,7 +618,7 @@ it('switches provider group prices, localized conditions and examples, and shows
   expect(within(panel).queryByRole('table')).not.toBeInTheDocument()
   await user.click(screen.getByRole('tab', { name: 'Delta' }))
   panel = screen.getByRole('tabpanel', { name: 'Delta' })
-  expect(within(panel).getByText('$0.5')).toBeVisible()
+  expect(within(panel).getByText('0.5 积分')).toBeVisible()
 })
 
 function renderModelDetails(target: PricingModel) {
@@ -663,14 +663,14 @@ it('shows the chat token price beside a plugin that cannot use it when ordinary 
     ],
   })
   // Ratio 1.5 is $3 / 1M input tokens; completion ratio 4 makes output $12.
-  expect(screen.getByText('$3')).toBeVisible()
-  expect(screen.getByText('$12')).toBeVisible()
+  expect(screen.getByText('3 积分')).toBeVisible()
+  expect(screen.getByText('12 积分')).toBeVisible()
   expect(screen.queryByText('Not configured')).not.toBeInTheDocument()
   const ordinary = screen.getByRole('tab', { name: 'Default price' })
   expect(ordinary).toHaveAttribute('aria-selected', 'true')
   let panel = screen.getByRole('tabpanel', { name: 'Default price' })
-  expect(within(panel).getByText('$6')).toBeVisible()
-  expect(within(panel).getByText('$24')).toBeVisible()
+  expect(within(panel).getByText('6 积分')).toBeVisible()
+  expect(within(panel).getByText('24 积分')).toBeVisible()
   await userEvent.setup().click(screen.getByRole('tab', { name: 'Alpha' }))
   panel = screen.getByRole('tabpanel', { name: 'Alpha' })
   expect(
@@ -702,10 +702,10 @@ it('shows the ordinary per-image price beside a plugin price of its own', async 
     'true'
   )
   let panel = screen.getByRole('tabpanel', { name: 'Default price' })
-  expect(within(panel).getByText('$0.08')).toBeVisible()
+  expect(within(panel).getByText('0.08 积分')).toBeVisible()
   await userEvent.setup().click(screen.getByRole('tab', { name: 'Alpha' }))
   panel = screen.getByRole('tabpanel', { name: 'Alpha' })
-  expect(within(panel).getByText('$0.1')).toBeVisible()
+  expect(within(panel).getByText('0.1 积分')).toBeVisible()
 })
 
 it('shows provider count, price range and missing-price status in both list and card views', () => {
@@ -749,7 +749,7 @@ it('shows provider count, price range and missing-price status in both list and 
     2
   )
   expect(screen.getByText('0.4 – 0.8/s')).toBeVisible()
-  expect(screen.getByText('$0.4 – $0.8')).toBeVisible()
+  expect(screen.getByText('0.4 积分 – 0.8 积分')).toBeVisible()
 })
 
 it('summarises the model-level token price in list and card views when ordinary requests still pay it', () => {
@@ -793,10 +793,10 @@ it('summarises the model-level token price in list and card views when ordinary 
   expect(cell.getByText('Input').parentElement).toHaveTextContent(/^Input3$/)
   expect(cell.getByText('Output').parentElement).toHaveTextContent(/^Output12$/)
   expect(card.getByText('Input').parentElement).toHaveTextContent(
-    /\$3\s*\/\s*1M/
+    /3 积分\s*\/\s*1M/
   )
   expect(card.getByText('Output').parentElement).toHaveTextContent(
-    /\$12\s*\/\s*1M/
+    /12 积分\s*\/\s*1M/
   )
   expect(card.getByText('Token-based')).toBeVisible()
   expect(screen.queryByText(/Not configured/)).not.toBeInTheDocument()

@@ -49,7 +49,7 @@ export function formatQuotaShort(quota: number): string {
 }
 
 /**
- * Format currency amount that is already in local currency.
+ * Format currency amount that is already in CNY (¥).
  * This is used for payment amounts that have been calculated via priceRatio.
  */
 export function formatCurrency(amount: number | string): string {
@@ -57,10 +57,13 @@ export function formatCurrency(amount: number | string): string {
     typeof amount === 'number' ? amount : Number.parseFloat(String(amount))
   if (!Number.isFinite(numeric)) return '-'
 
-  return new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: Math.abs(numeric) >= 1 ? 2 : 4,
+  const abs = Math.abs(numeric)
+  const maxDigits = abs > 0 && abs < 0.01 ? 4 : 2
+  const formatted = new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: maxDigits,
   }).format(numeric)
+  return `¥${formatted}`
 }
 
 /**

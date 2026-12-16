@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,11 +16,36 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// hasBusinessResponseWritten reports whether actual business response bytes or
+// headers have already been written to the client. Keepalive-only writers
+// expose BusinessWritten() so pre-response SSE comment pings do not suppress
+// upstream retries.
+func hasBusinessResponseWritten(c *gin.Context) bool {
+	if c == nil || c.Writer == nil {
+		return false
+	}
+	var w http.ResponseWriter = c.Writer
+	for w != nil {
+		if bw, ok := w.(interface{ BusinessWritten() bool }); ok {
+			return bw.BusinessWritten()
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		w = unwrapper.Unwrap()
+	}
+	return c.Writer.Written()
+}
+
 // DecideRelayRetry is the single retry decision for relay attempts. The reason
 // is recorded in the request policy decision events of the log details.
 func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) PolicyDecision {
 	if err == nil {
 		return PolicyDecision{Action: "stop", Reason: "request_completed", Source: "system"}
+	}
+	if hasBusinessResponseWritten(c) {
+		return PolicyDecision{Action: "stop", Reason: "response_already_written", Source: "system"}
 	}
 	if ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		source := RequestPolicy(c).SessionModeSource

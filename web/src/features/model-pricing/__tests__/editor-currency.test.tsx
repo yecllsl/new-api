@@ -305,11 +305,11 @@ it.each([
       if (fixture.mode === 'openai_ttl') label = 'Cache create (30m) price'
       expect(
         within(panel).getByText(label).nextElementSibling
-      ).toHaveTextContent(`$${fixture.ratio * 2} / 1M token`)
+      ).toHaveTextContent(`${fixture.ratio * 2} 积分 / 1M token`)
       if (fixture.mode === 'claude_ttl') {
         expect(
           within(panel).getByText('Cache create (1h) price').nextElementSibling
-        ).toHaveTextContent('$4.8 / 1M token')
+        ).toHaveTextContent('4.8 积分 / 1M token')
       } else {
         expect(
           within(panel).queryByText('Cache create (1h) price')
@@ -318,7 +318,7 @@ it.each([
       if (fixture.mode === 'openai_ttl') {
         expect(
           within(panel).getByText('Cache create (12h) price').nextElementSibling
-        ).toHaveTextContent('$6 / 1M token')
+        ).toHaveTextContent('6 积分 / 1M token')
       } else {
         expect(
           within(panel).queryByText('Cache create (12h) price')
@@ -403,11 +403,11 @@ it.each([
       } else {
         expect(
           within(panel).getByText('Cache read price').nextElementSibling
-        ).toHaveTextContent('$0 / 1M token')
+        ).toHaveTextContent('0 积分 / 1M token')
       }
       expect(
         within(panel).getByText('Input price').nextElementSibling
-      ).toHaveTextContent(`$${fixture.inputRatio * 2} / 1M token`)
+      ).toHaveTextContent(`${fixture.inputRatio * 2} 积分 / 1M token`)
     }
     await userEvent
       .setup()
@@ -434,7 +434,7 @@ it('discards a conversion preview when the model being edited changes', async ()
   const dialog = await screen.findByRole('alertdialog', {
     name: 'Preview pricing conversion',
   })
-  expect(within(dialog).getAllByText(/^\$0 \/ request$/)).toHaveLength(2)
+  expect(within(dialog).getAllByText(/^0 积分 \/ request$/)).toHaveLength(2)
   editor.reload({ name: 'another-model', ratio: '3' })
   await waitFor(() =>
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
@@ -479,7 +479,7 @@ it('previews and retains image quantity and nested quality rules when applying a
     const panel = within(dialog).getByRole('region', { name })
     expect(
       within(panel).getByText('Price per image').nextElementSibling
-    ).toHaveTextContent('$0.04 / image')
+    ).toHaveTextContent('0.04 积分 / image')
     expect(
       within(panel).getByText('Image count').nextElementSibling
     ).toHaveTextContent('Reserve requested images; settle returned images.')
@@ -526,7 +526,7 @@ it('shows Gemini audio pricing when the legacy text price is zero without creati
     const panel = within(dialog).getByRole('region', { name })
     expect(
       within(panel).getByText('Audio input price').nextElementSibling
-    ).toHaveTextContent('$1 / 1M token')
+    ).toHaveTextContent('1 积分 / 1M token')
   }
   await userEvent
     .setup()
@@ -565,7 +565,7 @@ it.each([0, 2])(
       expect(within(panel).getByText('Image input price')).toBeVisible()
       expect(
         within(panel).getByText('Image input price').nextElementSibling
-      ).toHaveTextContent(`$${imageRatio * 2} / 1M token`)
+      ).toHaveTextContent(`${imageRatio * 2} 积分 / 1M token`)
     }
   }
 )
@@ -961,7 +961,7 @@ it('shows the estimated token cost in the selected currency while token quantiti
   })
   const tokens = screen.getByRole('spinbutton', { name: 'Input tokens' })
   fireEvent.change(tokens, { target: { value: '1000000' } })
-  expect(screen.getByText('Estimated cost: $2')).toBeVisible()
+  expect(screen.getByText('Estimated cost: 2 积分')).toBeVisible()
   await selectCurrency('Site currency (CNY)')
   expect(tokens).toHaveValue(1000000)
   expect(screen.getByText('Estimated cost: ¥14')).toBeVisible()

@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { BadgeCell, TruncatedCell } from '@/components/data-table'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge } from '@/components/status-badge'
+import { Badge } from '@/components/ui/badge'
 import {
   Tooltip,
   TooltipContent,
@@ -29,12 +30,15 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { cn } from '@/lib/utils'
 
+import { formatDesensitizedScopeTags } from '../lib/key-selection'
+import type { SelectionScope } from '../types'
 import { GroupRatioBadge, type GroupRatio } from './auto-group-visuals'
 
 type ApiKeyGroupCellProps = {
   crossGroupRetry: boolean
   group: string
   ratio?: GroupRatio
+  selectionScope?: SelectionScope | null
   shouldReduceMotion: boolean
 }
 
@@ -46,7 +50,8 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
   if (group !== 'auto') {
     const ratio =
       group && typeof props.ratio === 'number' ? props.ratio : undefined
-    return (
+    const scopeTags = formatDesensitizedScopeTags(props.selectionScope)
+    const groupCell = (
       <TruncatedCell
         className={isMobile ? 'w-full' : 'max-w-50'}
         tabIndex={0}
@@ -62,6 +67,28 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
           containerClassName={cn('gap-3', isMobile && 'w-full justify-between')}
         />
       </TruncatedCell>
+    )
+
+    if (scopeTags.length === 0) {
+      return groupCell
+    }
+
+    return (
+      <div
+        data-testid='api-key-scope-summary'
+        className='flex flex-wrap items-center gap-1.5'
+      >
+        {groupCell}
+        {scopeTags.map((tag) => (
+          <Badge
+            key={tag}
+            variant='outline'
+            className='h-5 px-1.5 font-mono text-[11px]'
+          >
+            {tag}
+          </Badge>
+        ))}
+      </div>
     )
   }
 

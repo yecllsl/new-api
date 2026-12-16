@@ -17,8 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import dayjs from '@/lib/dayjs'
+import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import {
+  type CurrencyFormatOptions,
+  formatBillingCurrencyFromUSD,
   formatCurrencyFromUSD,
   formatQuotaWithCurrency,
   getCurrencyDisplay,
@@ -79,19 +82,165 @@ export function formatCurrencyUSD(value: number | null | undefined): string {
 }
 
 // ============================================================================
-// Quota Formatting (500,000 units = $1)
+// Quota & Credit Formatting (500,000 units = 1 积分)
 // ============================================================================
 
+export const DEFAULT_QUOTA_PER_CREDIT = 500_000
+export const CREDIT_UNIT_LABEL = '积分'
+
+export function getCreditPerUnit(): number {
+  const quotaPerUnit =
+    useSystemConfigStore.getState().config.currency?.quotaPerUnit
+  return quotaPerUnit && quotaPerUnit > 0
+    ? quotaPerUnit
+    : DEFAULT_QUOTA_PER_CREDIT
+}
+
+export function isCreditDisplayMode(): boolean {
+  const { config, meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens' || config.quotaDisplayType === 'CNY') {
+    return false
+  }
+  if (meta.kind === 'custom') {
+    const symbol = meta.symbol.trim()
+    return (
+      !symbol || symbol === '¤' || symbol === '$' || symbol === CREDIT_UNIT_LABEL
+    )
+  }
+  return true
+}
+
+export function getCreditLabel(): string {
+  const { config, meta } = getCurrencyDisplay()
+  if (meta.kind === 'tokens') return 'Tokens'
+  if (config.quotaDisplayType === 'CNY') return 'CNY'
+  if (
+    meta.kind === 'custom' &&
+    meta.symbol.trim() !== '' &&
+    meta.symbol.trim() !== '¤' &&
+    meta.symbol.trim() !== '$'
+  ) {
+    return meta.symbol.trim()
+  }
+  return CREDIT_UNIT_LABEL
+}
+
+export function quotaToCredits(quota: number): number {
+  if (!Number.isFinite(quota)) return 0
+  const { config, meta } = getCurrencyDisplay()
+  const rate =
+    config.quotaDisplayType === 'CUSTOM' &&
+    meta.kind === 'custom' &&
+    meta.exchangeRate > 0
+      ? meta.exchangeRate
+      : 1
+  return (quota / getCreditPerUnit()) * rate
+}
+
+export function creditsToQuota(credits: number): number {
+  if (!Number.isFinite(credits)) return 0
+  const { config, meta } = getCurrencyDisplay()
+  const rate =
+    config.quotaDisplayType === 'CUSTOM' &&
+    meta.kind === 'custom' &&
+    meta.exchangeRate > 0
+      ? meta.exchangeRate
+      : 1
+  return Math.round((credits / rate) * getCreditPerUnit())
+}
+
+export function formatCreditNumber(
+  credits: number,
+  fractionDigits = 2,
+  maxFractionDigits = fractionDigits
+): string {
+  if (!Number.isFinite(credits)) return '-'
+  return new Intl.NumberFormat(undefined, {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: maxFractionDigits,
+  }).format(credits)
+}
+
+export function formatCredits(
+  quota: number | null | undefined,
+  options?: {
+    fractionDigits?: number
+    maxFractionDigits?: number
+    showUnit?: boolean
+  }
+): string {
+  if (quota == null || Number.isNaN(quota)) return '-'
+  const credits = quotaToCredits(quota)
+  const minDigits = options?.fractionDigits ?? 2
+  const maxDigits = options?.maxFractionDigits ?? minDigits
+  const formatted = formatCreditNumber(credits, minDigits, maxDigits)
+  return options?.showUnit === false
+    ? formatted
+    : `${formatted} ${CREDIT_UNIT_LABEL}`
+}
+
+export function formatBillingCreditsFromUSD(
+  amountUSD: number | null | undefined,
+  options?: CurrencyFormatOptions
+): string {
+  if (amountUSD == null || Number.isNaN(amountUSD)) return '-'
+  const { config, meta } = getCurrencyDisplay()
+  if (
+    config.quotaDisplayType === 'CNY' ||
+    (meta.kind === 'custom' &&
+      meta.symbol.trim() !== '' &&
+      meta.symbol.trim() !== '¤' &&
+      meta.symbol.trim() !== '$' &&
+      meta.symbol.trim() !== CREDIT_UNIT_LABEL)
+  ) {
+    return formatBillingCurrencyFromUSD(amountUSD, options)
+  }
+
+  const rate =
+    config.quotaDisplayType === 'CUSTOM' &&
+    meta.kind === 'custom' &&
+    meta.exchangeRate > 0
+      ? meta.exchangeRate
+      : 1
+  const value = amountUSD * rate
+  const digitsLarge = options?.digitsLarge ?? 2
+  const digitsSmall = options?.digitsSmall ?? 4
+  const digits = Math.abs(value) >= 1 ? digitsLarge : digitsSmall
+  const minimumNonZero = options?.minimumNonZero ?? 0
+  let adjustedValue = value
+  if (value !== 0) {
+    const threshold =
+      minimumNonZero > 0 ? minimumNonZero : Math.pow(10, -digits)
+    if (Math.abs(value) < threshold) {
+      adjustedValue = value > 0 ? threshold : -threshold
+    }
+  }
+
+  const formatted = new Intl.NumberFormat(options?.locale, {
+    notation: options?.compact ? 'compact' : 'standard',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: options?.compact ? 1 : digits,
+  }).format(adjustedValue)
+
+  if (options?.showSymbol === false) {
+    return formatted
+  }
+  return `${formatted} ${CREDIT_UNIT_LABEL}`
+}
+
 /**
- * Format quota into the configured display amount.
- * Quota is stored in units where `quotaPerUnit` equals 1 USD.
+ * Format quota into user-facing credit display (e.g. "10.00 积分").
+ * Quota is stored in units where `quotaPerUnit` (500,000) equals 1 积分.
  */
 export function formatQuota(quota: number): string {
-  return formatQuotaWithCurrency(quota, {
-    digitsLarge: 2,
-    digitsSmall: 4,
-    abbreviate: true,
-  })
+  if (!isCreditDisplayMode()) {
+    return formatQuotaWithCurrency(quota, {
+      digitsLarge: 2,
+      digitsSmall: 4,
+      abbreviate: true,
+    })
+  }
+  return formatCredits(quota, { fractionDigits: 2 })
 }
 
 /**
@@ -247,14 +396,23 @@ export function formatTimeStr(date: Date): string {
 }
 
 /**
- * Format quota for usage logs with higher precision
- * Uses 6 decimal places to show very small costs accurately
+ * Format quota for usage logs with higher precision (4 decimal places + 积分)
+ * so small single-call costs never round to 0.00 积分.
  */
 export function formatLogQuota(quota: number): string {
-  return formatQuotaWithCurrency(quota, {
-    digitsLarge: 4,
-    digitsSmall: 6,
-    abbreviate: false,
+  if (!isCreditDisplayMode()) {
+    return formatQuotaWithCurrency(quota, {
+      digitsLarge: 4,
+      digitsSmall: 6,
+      abbreviate: false,
+    })
+  }
+  const credits = quotaToCredits(quota)
+  const maxFractionDigits =
+    credits !== 0 && Math.abs(credits) < 0.0001 ? 6 : 4
+  return formatCredits(quota, {
+    fractionDigits: 4,
+    maxFractionDigits,
   })
 }
 

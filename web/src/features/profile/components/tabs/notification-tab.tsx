@@ -32,12 +32,12 @@ import {
   SettingsControlGroup,
   SettingsSwitchField,
 } from '@/features/system-settings/components/settings-form-layout'
-import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import {
-  formatQuota,
-  parseQuotaFromDollars,
-  quotaUnitsToDollars,
-} from '@/lib/format'
+  formatQuotaWithCurrency,
+  getCurrencyDisplay,
+  getCurrencyLabel,
+} from '@/lib/currency'
+import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 
@@ -364,7 +364,14 @@ export function NotificationTab({
                       />
                       <p className='text-muted-foreground text-xs'>
                         {t('Leave empty to use the site default ({{amount}})', {
-                          amount: formatQuota(quotaRemindThreshold),
+                          amount: formatQuotaWithCurrency(
+                            quotaRemindThreshold,
+                            {
+                              digitsLarge: 2,
+                              digitsSmall: 4,
+                              abbreviate: true,
+                            }
+                          ),
                         })}
                       </p>
                     </SettingsControlChildren>

@@ -73,7 +73,7 @@ fork 相对 `upstream/main` 的落后情况（2026-12-11 实测）：
 - 合并前必须通过：至少 1 人 approve + CI（`ci.yml`：后端 4 个 Go module 的 vet/build/test，前端 typecheck/test）。
 - 分支保护已配置：`require_pull_request`、`required_approving_review_count=1`、`dismiss_stale_reviews=true`、两个 CI status check 必过、`allow_force_pushes=false`、`allow_deletions=false`、`enforce_admins=false`（管理员可应急绕过，但应保留记录）。
 - PR 描述写清改了什么、为什么、测试怎么跑的。agent 产出的 PR 必须由人 review 后合并。
-- 极小改动（typo、配置微调）可直推，但仅限确实无需 review 与隔离的情况。
+- 仅仓库管理员（Owner，凭 `enforce_admins=false`）在极小改动（typo、配置微调）或应急场景下可直推；普通 `Write` 协作者与 agent 一律走短分支 + PR。
 
 ### 4.3 agent 开发约束
 
@@ -82,7 +82,7 @@ fork 相对 `upstream/main` 的落后情况（2026-12-11 实测）：
 
 ### 4.4 上游同步
 
-- 不要直接在 `rc52-dev` 上 merge 上游。正确做法：从 `rc52-dev` 切 `sync/upstream-YYYYMMDD` 分支，在其上 `git fetch upstream && git merge upstream/main`，提 PR 并重点 review 冲突解决，再合并回 `rc52-dev`。
+- 不要直接在 `rc52-dev` 上 merge 上游。正确做法：从 `rc52-dev` 切 `sync/upstream-YYYYMMDD` 分支，在其上 `git fetch upstream && git merge upstream/main`，提 PR 并重点 review 冲突解决，合并时使用 **Create a merge commit**（不要 Squash，以保留 `upstream/main` 合并基点避免后续重复冲突）。
 - 频率建议每月一次或按需（上游修复了关心的 bug 时），避免积累过多导致一次性冲突爆炸。
 - 这会把基点从 rc.52 推进到 main HEAD，多带入 11 个 fix，PR 中需确认这些 fix 与本地改动无冲突。
 

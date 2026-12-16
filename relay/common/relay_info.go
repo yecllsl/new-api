@@ -154,6 +154,11 @@ type RelayInfo struct {
 	SubscriptionPlanTitle string
 	// RequestId is used for idempotent pre-consume/refund
 	RequestId string
+	// Authoritative Nginx-injected scope headers captured on ingress.
+	ZZScopeMode      string
+	ZZSelectionScope string
+	// Passive upstream correlation headers (non-stream diagnostic only).
+	UpstreamBilling *UpstreamBillingInfo
 	// SubscriptionAmountTotal / SubscriptionAmountUsedAfterPreConsume are used to compute remaining in logs.
 	SubscriptionAmountTotal               int64
 	SubscriptionAmountUsedAfterPreConsume int64
@@ -634,11 +639,18 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 	}
 	reasoningEffort := reasoningEffortFromRequest(request)
 	originModelName := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
+	var zzScopeMode, zzSelectionScope string
+	if c != nil && c.Request != nil {
+		zzScopeMode = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Scope-Mode"))
+		zzSelectionScope = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Selection-Scope"))
+	}
 	info := &RelayInfo{
 		Request:         request,
 		ReasoningEffort: reasoningEffort,
 
-		RequestId:  reqId,
+		RequestId:        reqId,
+		ZZScopeMode:      zzScopeMode,
+		ZZSelectionScope: zzSelectionScope,
 		UserId:     common.GetContextKeyInt(c, constant.ContextKeyUserId),
 		UsingGroup: common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
 		UserGroup:  common.GetContextKeyString(c, constant.ContextKeyUserGroup),
@@ -707,6 +719,34 @@ func cloneRequestHeaders(c *gin.Context) map[string]string {
 		return nil
 	}
 	return headers
+}
+
+// EffectiveZZScopeHeaders returns the authoritative inbound X-ZZ-Scope-Mode
+// and X-ZZ-Selection-Scope headers captured from Nginx ingress (falling back
+// to gin request headers or RequestHeaders when RelayInfo is built manually).
+func (info *RelayInfo) EffectiveZZScopeHeaders(c *gin.Context) (string, string) {
+	var scopeMode, selectionScope string
+	if info != nil {
+		scopeMode = strings.TrimSpace(info.ZZScopeMode)
+		selectionScope = strings.TrimSpace(info.ZZSelectionScope)
+	}
+	if scopeMode == "" && c != nil && c.Request != nil {
+		scopeMode = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Scope-Mode"))
+	}
+	if selectionScope == "" && c != nil && c.Request != nil {
+		selectionScope = strings.TrimSpace(c.Request.Header.Get("X-ZZ-Selection-Scope"))
+	}
+	if info != nil && (scopeMode == "" || selectionScope == "") {
+		for k, v := range info.RequestHeaders {
+			if scopeMode == "" && strings.EqualFold(k, "X-ZZ-Scope-Mode") {
+				scopeMode = strings.TrimSpace(v)
+			}
+			if selectionScope == "" && strings.EqualFold(k, "X-ZZ-Selection-Scope") {
+				selectionScope = strings.TrimSpace(v)
+			}
+		}
+	}
+	return scopeMode, selectionScope
 }
 
 func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Request, ws *websocket.Conn) (*RelayInfo, error) {

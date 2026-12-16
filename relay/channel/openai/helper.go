@@ -14,10 +14,88 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
 )
+
+// extractOpenAIStreamError inspects a raw SSE JSON payload for a top-level
+// non-empty error object or non-empty error string (such as LiteLLM's mid-stream
+// data: {"error": {...}}). Scalar false/true/0, null, arrays, and empty objects
+// {} are explicitly ignored so benign fields like "error": false never abort a stream.
+func extractOpenAIStreamError(data string) (code, errType string, status int, isErr bool) {
+	errVal := ojson.Get(data, "error")
+	if !errVal.Exists() {
+		return "", "", 0, false
+	}
+	if errVal.IsObject() {
+		hasNonEmptyField := false
+		errVal.ForEach(func(_, v ojson.Result) bool {
+			if v.Type == ojson.Null {
+				return true
+			}
+			if v.Type == ojson.String && strings.TrimSpace(v.Str) == "" {
+				return true
+			}
+			hasNonEmptyField = true
+			return false
+		})
+		if !hasNonEmptyField {
+			return "", "", 0, false
+		}
+		errType = strings.TrimSpace(errVal.Get("type").String())
+		if codeVal := errVal.Get("code"); codeVal.Exists() && codeVal.Type != ojson.Null {
+			code = strings.TrimSpace(codeVal.String())
+		}
+		if code == "" {
+			code = errType
+		}
+		if errType == "" && code == "" {
+			errType = "upstream_error"
+		}
+		if statusVal := errVal.Get("status"); statusVal.Exists() && statusVal.Int() > 0 {
+			status = int(statusVal.Int())
+		}
+		if status == 0 {
+			if codeInt := errVal.Get("code").Int(); codeInt >= 400 && codeInt <= 599 {
+				status = int(codeInt)
+			}
+		}
+		return code, errType, status, true
+	}
+	if errVal.Type == ojson.String && strings.TrimSpace(errVal.Str) != "" {
+		return "upstream_error", "upstream_error", 0, true
+	}
+	return "", "", 0, false
+}
+
+// forwardOpenAIStreamError delivers an upstream SSE error frame verbatim
+// without running forceFormat or thinkToContent deserialization (which would
+// strip the top-level "error" field into an empty chunk).
+func forwardOpenAIStreamError(c *gin.Context, info *relaycommon.RelayInfo, data string) error {
+	if info.RelayFormat == types.RelayFormatClaude {
+		info.SendResponseCount++
+		errVal := ojson.Get(data, "error")
+		errType := strings.TrimSpace(errVal.Get("type").String())
+		if errType == "" {
+			errType = "api_error"
+		}
+		errMsg := strings.TrimSpace(errVal.Get("message").String())
+		if errMsg == "" {
+			errMsg = strings.TrimSpace(errVal.String())
+		}
+		return helper.ClaudeData(c, dto.ClaudeResponse{
+			Type: "error",
+			Error: types.ClaudeError{
+				Type:    errType,
+				Message: errMsg,
+			},
+		})
+	}
+	info.SendResponseCount++
+	return helper.StringData(c, data)
+}
 
 // 辅助函数
 func HandleStreamFormat(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {

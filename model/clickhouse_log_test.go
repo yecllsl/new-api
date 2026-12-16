@@ -7,8 +7,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestIsClickHouseDSN(t *testing.T) {
@@ -151,4 +153,92 @@ func TestAssignDisplayLogIds(t *testing.T) {
 	assert.Equal(t, []int{21, 22, 23}, []int{logs[0].Id, logs[1].Id, logs[2].Id})
 
 	assert.NotPanics(t, func() { assignDisplayLogIds(nil, 0) })
+}
+
+func TestMergeAndUpdatePendingConsumeLogByRequestID_ReturnsNotFoundWhenMissing(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&Log{}))
+
+	prevLogDB := LOG_DB
+	prevLogType := common.LogDatabaseType()
+	LOG_DB = db
+	common.SetLogDatabaseType(common.DatabaseTypeSQLite)
+	t.Cleanup(func() {
+		LOG_DB = prevLogDB
+		common.SetLogDatabaseType(prevLogType)
+	})
+
+	err = MergeAndUpdatePendingConsumeLogByRequestID("nonexistent-req-id", 123, map[string]any{"billing_status": "settled"})
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestAdjustQuotaDataDelta_UpdatesCacheAndFlushedDBWithoutIncrementingCount(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&QuotaData{}))
+
+	prevDB := DB
+	DB = db
+	CacheQuotaDataLock.Lock()
+	prevCache := CacheQuotaData
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+	t.Cleanup(func() {
+		DB = prevDB
+		CacheQuotaDataLock.Lock()
+		CacheQuotaData = prevCache
+		CacheQuotaDataLock.Unlock()
+	})
+
+	baseParams := QuotaDataLogParams{
+		UserID:    7,
+		Username:  "alice",
+		ModelName: "gpt-5",
+		Quota:     8000,
+		CreatedAt: 1700000100,
+		TokenUsed: 150,
+		UseGroup:  "route-cost",
+		TokenID:   11,
+		ChannelID: 3,
+		NodeName:  "node-a",
+	}
+	// 1. In-memory CacheQuotaData bucket
+	LogQuotaData(baseParams)
+	AdjustQuotaDataDelta(QuotaDataLogParams{
+		UserID:    7,
+		Username:  "alice",
+		ModelName: "gpt-5",
+		Quota:     -2500,
+		CreatedAt: 1700000200, // same hour
+		UseGroup:  "route-cost",
+		TokenID:   11,
+		ChannelID: 3,
+		NodeName:  "node-a",
+	})
+	CacheQuotaDataLock.Lock()
+	require.Len(t, CacheQuotaData, 1)
+	for _, qd := range CacheQuotaData {
+		assert.Equal(t, 1, qd.Count)
+		assert.Equal(t, 5500, qd.Quota)
+	}
+	CacheQuotaDataLock.Unlock()
+
+	// 2. Flush to DB and apply another delta -> DB quota updated, count stays 1
+	SaveQuotaDataCache()
+	AdjustQuotaDataDelta(QuotaDataLogParams{
+		UserID:    7,
+		Username:  "alice",
+		ModelName: "gpt-5",
+		Quota:     500,
+		CreatedAt: 1700000300,
+		UseGroup:  "route-cost",
+		TokenID:   11,
+		ChannelID: 3,
+		NodeName:  "node-a",
+	})
+	var row QuotaData
+	require.NoError(t, db.First(&row).Error)
+	assert.Equal(t, 1, row.Count)
+	assert.Equal(t, 6000, row.Quota)
 }

@@ -98,6 +98,12 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	"sec-websocket-key":        {},
 	"sec-websocket-version":    {},
 	"sec-websocket-extensions": {},
+
+	// Authoritative internal headers managed exclusively by New-API / Nginx P0.
+	"x-litellm-call-id":    {},
+	"x-zz-scope-mode":      {},
+	"x-zz-selection-scope": {},
+	"x-routing-strategy":   {},
 }
 
 var headerPassthroughRegexCache sync.Map // map[string]*regexp.Regexp
@@ -395,6 +401,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	ApplyZZInternalHeaders(c, info, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
@@ -428,6 +435,7 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	ApplyZZInternalHeaders(c, info, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}
@@ -477,6 +485,7 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		targetHeader.Set(key, value)
 	}
 	targetHeader.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+	ApplyZZInternalHeaders(c, info, targetHeader)
 	if _, signs := a.(RequestSigner); signs {
 		targetURL, parseErr := url.Parse(fullRequestURL)
 		if parseErr != nil {
@@ -567,6 +576,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
+	if req != nil && !isInternalZZProxyChannel(info) {
+		stripZZInternalHeaders(req.Header)
+	}
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		// A url.Error quotes the request URL, whose query may carry a
@@ -594,6 +606,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	if upID := resp.Header.Get(common2.RequestIdKey); upID != "" {
 		c.Set(common2.UpstreamRequestIdKey, upID)
+	}
+	if !isInternalZZProxyChannel(info) {
+		deleteHeaderCaseInsensitive(resp.Header, "X-ZZ-No-Retry")
+	}
+	if info != nil && info.ChannelMeta != nil && info.ChannelSetting.UpstreamCostBilling {
+		info.UpstreamBilling = common.ParseLitellmBillingHeaders(resp.Header, info.IsStream)
 	}
 
 	// The transport closes req.Body once it has written it. Closing it here
@@ -629,6 +647,7 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
 	}
+	ApplyZZInternalHeaders(c, info, req.Header)
 	if err = signUpstreamRequest(a, c, info, req.Method, req.URL, req.Header); err != nil {
 		return nil, err
 	}

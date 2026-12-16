@@ -18,11 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { useAuthStore, type AuthUser } from '@/stores/auth-store'
+
+import { getUserBillingHistory, isApiSuccess } from './api'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -79,6 +83,9 @@ export function Wallet(props: WalletProps) {
   const [selectedCreemProduct, setSelectedCreemProduct] =
     useState<CreemProduct | null>(null)
   const [showSubscriptionPanel, setShowSubscriptionPanel] = useState(true)
+  const [pollingOrders, setPollingOrders] = useState(false)
+  const knownSuccessOrderIdsRef = useRef<Set<number> | null>(null)
+  const lastFocusSyncAtRef = useRef(0)
 
   const { status } = useStatus()
   const { currency } = useSystemConfig()
@@ -115,7 +122,15 @@ export function Wallet(props: WalletProps) {
       setUserLoading(true)
       const response = await getSelf()
       if (response.success && response.data) {
-        setUser(response.data as UserWalletData)
+        const nextUser = response.data as UserWalletData
+        setUser(nextUser)
+        const currentAuthUser = useAuthStore.getState().auth.user
+        if (currentAuthUser) {
+          useAuthStore.getState().auth.setUser({
+            ...currentAuthUser,
+            ...(nextUser as unknown as Partial<AuthUser>),
+          })
+        }
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -125,9 +140,81 @@ export function Wallet(props: WalletProps) {
     }
   }, [])
 
+  const checkOrderStatus = useCallback(async (): Promise<boolean> => {
+    try {
+      const response = await getUserBillingHistory(1, 5)
+      if (!isApiSuccess(response) || !response.data?.items) {
+        return false
+      }
+      const items = response.data.items
+      const successIds = new Set(
+        items.filter((item) => item.status === 'success').map((item) => item.id)
+      )
+      if (knownSuccessOrderIdsRef.current === null) {
+        knownSuccessOrderIdsRef.current = successIds
+        return false
+      }
+      const hasNewSuccess = [...successIds].some(
+        (id) => !knownSuccessOrderIdsRef.current?.has(id)
+      )
+      if (hasNewSuccess) {
+        knownSuccessOrderIdsRef.current = successIds
+        await fetchUser()
+        toast.success(t('Payment completed, balance updated'))
+        return true
+      }
+    } catch {
+      // Lightweight polling silently ignores transient errors
+    }
+    return false
+  }, [fetchUser, t])
+
   useEffect(() => {
     fetchUser()
-  }, [fetchUser])
+    void checkOrderStatus()
+  }, [checkOrderStatus, fetchUser])
+
+  useEffect(() => {
+    if (!pollingOrders) return
+    let attempts = 0
+    const maxAttempts = 40
+    const timer = window.setInterval(async () => {
+      attempts += 1
+      const settled = await checkOrderStatus()
+      if (settled || attempts >= maxAttempts) {
+        setPollingOrders(false)
+      }
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [checkOrderStatus, pollingOrders])
+
+  useEffect(() => {
+    const syncOnReturn = () => {
+      const now = Date.now()
+      if (now - lastFocusSyncAtRef.current < 2000) return
+      lastFocusSyncAtRef.current = now
+      void checkOrderStatus().then((settled) => {
+        if (settled) {
+          setPollingOrders(false)
+        } else {
+          void fetchUser()
+        }
+      })
+    }
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncOnReturn()
+      }
+    }
+
+    window.addEventListener('focus', syncOnReturn)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => {
+      window.removeEventListener('focus', syncOnReturn)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  }, [checkOrderStatus, fetchUser])
 
   useEffect(() => {
     if (props.initialShowHistory) {
@@ -141,14 +228,18 @@ export function Wallet(props: WalletProps) {
   useEffect(() => {
     if (topupInfo && !topupAmountInitializedRef.current) {
       topupAmountInitializedRef.current = true
-      const minTopup = getMinTopupAmount(topupInfo)
-      setTopupAmount(minTopup)
+      const initialPreset = presetAmounts[0]?.value
+      const initialAmount = initialPreset ?? getMinTopupAmount(topupInfo)
+      setTopupAmount(initialAmount)
+      if (initialPreset !== undefined) {
+        setSelectedPreset(initialPreset)
+      }
 
       // Calculate initial payment amount with default payment type
       const defaultPaymentType = getDefaultPaymentType(topupInfo)
-      calculatePaymentAmount(minTopup, defaultPaymentType)
+      calculatePaymentAmount(initialAmount, defaultPaymentType)
     }
-  }, [topupInfo, calculatePaymentAmount])
+  }, [topupInfo, presetAmounts, calculatePaymentAmount])
 
   // Get current payment type (selected or default)
   const getCurrentPaymentType = useCallback(() => {
@@ -207,6 +298,7 @@ export function Wallet(props: WalletProps) {
 
     if (success) {
       setConfirmDialogOpen(false)
+      setPollingOrders(true)
       await fetchUser()
     }
   }

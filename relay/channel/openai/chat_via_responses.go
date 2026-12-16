@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -17,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
 )
 
@@ -279,15 +281,57 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if streamResp.Response != nil {
 			info.ObserveResponseModel(streamResp.Response.Model)
 		}
-		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" {
+		service.ObserveResponsesOutcome(info, &streamResp)
+		errCode, errType, errStatus, hasTopLevelErr := extractOpenAIStreamError(data)
+		if streamResp.Type == "response.error" || streamResp.Type == "response.failed" || streamResp.Type == "error" || hasTopLevelErr {
 			upstreamFailed = true
+			if hasTopLevelErr {
+				info.StreamStatus.MarkFailed(errCode, errType, errStatus)
+			}
 			if streamResp.Response != nil {
 				failedUsage = streamResp.Response.Usage
-				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
+				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && (oaiErr.Type != "" || oaiErr.Message != "") {
+					if oaiErr.Type == "" {
+						oaiErr.Type = "api_error"
+					}
 					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
 					stopStream(sr, streamErr)
 					return
 				}
+			}
+			if hasTopLevelErr {
+				errVal := ojson.Get(data, "error")
+				msg := strings.TrimSpace(errVal.Get("message").String())
+				if msg == "" {
+					msg = strings.TrimSpace(errVal.String())
+				}
+				if errType == "" {
+					errType = "api_error"
+				}
+				status := errStatus
+				if status == 0 {
+					status = http.StatusInternalServerError
+				}
+				streamErr = types.WithOpenAIError(types.OpenAIError{
+					Message: msg,
+					Type:    errType,
+					Code:    errCode,
+				}, status)
+				stopStream(sr, streamErr)
+				return
+			}
+			if streamResp.Type == "error" {
+				msg := strings.TrimSpace(streamResp.Message)
+				if msg == "" {
+					msg = "responses stream error"
+				}
+				streamErr = types.WithOpenAIError(types.OpenAIError{
+					Message: msg,
+					Type:    "api_error",
+					Code:    streamResp.Code,
+				}, http.StatusInternalServerError)
+				stopStream(sr, streamErr)
+				return
 			}
 			streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 			stopStream(sr, streamErr)
@@ -307,6 +351,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			}
 		}
 	})
+	info.StreamStatus.RequireTerminal()
 
 	if streamErr != nil {
 		if !upstreamFailed || state.UsageText() == "" {
@@ -340,11 +385,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
-		if info.RelayFormat == types.RelayFormatClaude {
-			c.JSON(streamErr.StatusCode, gin.H{"type": "error", "error": streamErr.ToClaudeError(common.UpstreamAddresses(c)...)})
-		} else {
-			c.JSON(streamErr.StatusCode, gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)})
-		}
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+		helper.StreamErrorData(c, info.RelayFormat, streamErr)
 		return usage, nil
 	}
 

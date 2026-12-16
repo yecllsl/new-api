@@ -146,7 +146,7 @@ test('estimates GPT cache writes with matching durations and excludes hidden val
       target: { value: '1000' },
     }
   )
-  expect(estimator.getByText(/Estimated cost/)).toHaveTextContent('$0.015')
+  expect(estimator.getByText(/Estimated cost/)).toHaveTextContent('0.015 积分')
   expect(estimator.queryByLabelText('Cache Write (1h)')).not.toBeInTheDocument()
 
   view.rerender(<TieredPricingEditor {...props} modelName='claude-model' />)
@@ -160,7 +160,7 @@ test('estimates GPT cache writes with matching durations and excludes hidden val
   expect(
     estimator.queryByLabelText('Cache Write (12h)')
   ).not.toBeInTheDocument()
-  expect(estimator.getByText(/Estimated cost/)).toHaveTextContent('$0.005')
+  expect(estimator.getByText(/Estimated cost/)).toHaveTextContent('0.005 积分')
 })
 
 test('selects cache categories with the keyboard without adding prices until enabled', async () => {
@@ -346,7 +346,7 @@ test('shows chained tiers as peer rules and edits a later rule without changing 
   }
   await user.click(expand)
   expect(expand).toHaveAttribute('aria-expanded', 'false')
-  expect(expand).toHaveTextContent('Output: $10')
+  expect(expand).toHaveTextContent('Output: 10 积分')
   await user.click(expand)
   expect(short.getByRole('textbox', { name: 'Output price' })).toHaveValue('10')
   expect(short.getByRole('textbox', { name: 'Condition value' })).toHaveValue(

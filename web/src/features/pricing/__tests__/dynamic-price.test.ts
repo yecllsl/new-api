@@ -279,7 +279,7 @@ describe('expression price summaries', () => {
       { tokenUnit: 'M' }
     )
     expect(summary?.primaryEntries[0]?.value).toBe(0)
-    expect(summary?.primaryEntries[0]?.formattedRange).toBe('$0 – $0.8')
+    expect(summary?.primaryEntries[0]?.formattedRange).toBe('0 积分 – 0.8 积分')
   })
 })
 
@@ -430,7 +430,7 @@ describe('task dynamic pricing', () => {
         shortLabel: 'Input',
         labelKind: 'i18n',
         value: 2,
-        formatted: '$2',
+        formatted: '2 积分',
         unit: 'token',
         variable: {
           key: 'p',
@@ -764,7 +764,7 @@ describe('shared plugin price summaries', () => {
       field: 'seconds',
       minValue: 0.4,
       maxValue: 1.2,
-      formattedRange: '$0.4 – $1.2',
+      formattedRange: '0.4 积分 – 1.2 积分',
       unit: 'second',
     })
   })
@@ -855,7 +855,7 @@ describe('shared plugin price summaries', () => {
     expect(getCardExamplePrice(model, summaryOptions)).toEqual({
       label: 'Beta sample',
       total: 3,
-      formatted: '$3',
+      formatted: '3 积分',
     })
   })
 })

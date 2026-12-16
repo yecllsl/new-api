@@ -86,6 +86,25 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
+	noRetry := false
+	for k, vals := range resp.Header {
+		if strings.EqualFold(k, "X-ZZ-No-Retry") {
+			for _, v := range vals {
+				if strings.TrimSpace(v) == "1" {
+					noRetry = true
+					break
+				}
+			}
+		}
+		if noRetry {
+			break
+		}
+	}
+	defer func() {
+		if noRetry && newApiErr != nil {
+			types.ErrOptionWithSkipRetry()(newApiErr)
+		}
+	}()
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {

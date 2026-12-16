@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,10 +21,11 @@ import (
 // streamKeepAliveWriter 在业务写入前保活，写入开始时等待心跳退出。
 type streamKeepAliveWriter struct {
 	gin.ResponseWriter
-	mutex       sync.Mutex
-	cancel      context.CancelFunc
-	done        chan struct{}
-	pingContext *gin.Context
+	mutex           sync.Mutex
+	cancel          context.CancelFunc
+	done            chan struct{}
+	pingContext     *gin.Context
+	businessWritten atomic.Bool
 }
 
 func (writer *streamKeepAliveWriter) stop() {
@@ -36,28 +38,59 @@ func (writer *streamKeepAliveWriter) Unwrap() http.ResponseWriter {
 }
 
 func (writer *streamKeepAliveWriter) Write(data []byte) (int, error) {
+	writer.businessWritten.Store(true)
 	writer.stop()
 	return writer.ResponseWriter.Write(data)
 }
 
 func (writer *streamKeepAliveWriter) WriteString(data string) (int, error) {
+	writer.businessWritten.Store(true)
 	writer.stop()
 	return writer.ResponseWriter.WriteString(data)
 }
 
 func (writer *streamKeepAliveWriter) WriteHeader(status int) {
+	writer.businessWritten.Store(true)
 	writer.stop()
 	writer.ResponseWriter.WriteHeader(status)
 }
 
 func (writer *streamKeepAliveWriter) WriteHeaderNow() {
+	writer.businessWritten.Store(true)
 	writer.stop()
 	writer.ResponseWriter.WriteHeaderNow()
 }
 
 func (writer *streamKeepAliveWriter) Flush() {
+	writer.businessWritten.Store(true)
 	writer.stop()
 	writer.ResponseWriter.Flush()
+}
+
+// BusinessWritten reports whether business response bytes or headers have been
+// written (as opposed to pre-response keepalive SSE comment pings).
+func (writer *streamKeepAliveWriter) BusinessWritten() bool {
+	return writer.businessWritten.Load()
+}
+
+// HasBusinessResponseWritten reports whether actual business response bytes or
+// headers have already been written to the client.
+func HasBusinessResponseWritten(c *gin.Context) bool {
+	if c == nil || c.Writer == nil {
+		return false
+	}
+	var w http.ResponseWriter = c.Writer
+	for w != nil {
+		if bw, ok := w.(interface{ BusinessWritten() bool }); ok {
+			return bw.BusinessWritten()
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		w = unwrapper.Unwrap()
+	}
+	return c.Writer.Written()
 }
 
 func (writer *streamKeepAliveWriter) Status() int {
@@ -294,6 +327,22 @@ func ObjectData(c *gin.Context, object any) error {
 
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
+}
+
+// StreamErrorData emits an error over an already-started SSE stream in either
+// Anthropic event: error or OpenAI data: {"error":...} + [DONE] format.
+func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	if c == nil || apiError == nil {
+		return
+	}
+	SetEventStreamHeaders(c)
+	upstreamURLs := common.UpstreamAddresses(c)
+	if format == types.RelayFormatClaude {
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
+		return
+	}
+	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

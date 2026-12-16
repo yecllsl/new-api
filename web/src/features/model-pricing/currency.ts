@@ -26,8 +26,8 @@ export type PricingCurrency = {
 }
 
 export const USD_PRICING_CURRENCY: PricingCurrency = {
-  label: 'USD',
-  symbol: '$',
+  label: '积分',
+  symbol: '积分',
   exchangeRate: 1,
 }
 
@@ -38,7 +38,9 @@ export function getSitePricingCurrency(
     return { label: 'CNY', symbol: '¥', exchangeRate: config.usdExchangeRate }
   }
   if (config.quotaDisplayType === 'CUSTOM') {
-    const symbol = config.customCurrencySymbol?.trim() || '¤'
+    const rawSymbol = config.customCurrencySymbol?.trim() || '¤'
+    const symbol =
+      rawSymbol === '¤' || rawSymbol === '积分' ? '积分' : rawSymbol
     return {
       label: symbol,
       symbol,
@@ -65,5 +67,9 @@ export function formatPricingAmount(
   if (value === '') return ''
   const amount = Number(value) * currency.exchangeRate
   if (!Number.isFinite(amount)) return '—'
-  return `${currency.symbol}${formatPricingNumber(amount)}`
+  const formatted = formatPricingNumber(amount)
+  if (currency.symbol === '积分') {
+    return `${formatted} 积分`
+  }
+  return `${currency.symbol}${formatted}`
 }
