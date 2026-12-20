@@ -28,17 +28,18 @@ const (
 	BillingPendingMetaPrefix     = "zz:billing:pending:meta:"
 	BillingSettledKeyPrefix      = "zz:billing:settled:"
 
-	DefaultBillingWaitTimeoutMs  = 1500
-	MinBillingWaitTimeoutMs      = 1000
-	MaxBillingWaitTimeoutMs      = 2000
-	DefaultFailoverFailWaitMs    = 250
-	MaxFailoverFailWaitMs        = 350
-	DisconnectGraceMaxMs         = 1000
-	DefaultRetailMarkup          = 1.1
-	BillingPendingTTL            = 24 * time.Hour
-	BillingPendingMaxAge         = 2 * time.Hour
-	BillingCompensateIntervalSec = 5
-	FailoverBillingModeUserPays  = "user_pays_cumulative"
+	DefaultBillingWaitTimeoutMs    = 1500
+	MinBillingWaitTimeoutMs        = 1000
+	MaxBillingWaitTimeoutMs        = 2000
+	DefaultFailoverFailWaitMs      = 250
+	MaxFailoverFailWaitMs          = 350
+	DisconnectGraceMaxMs           = 1000
+	DefaultRetailMarkup            = 1.1
+	DefaultMaxFallbackFloorCostUSD = 5.0
+	BillingPendingTTL              = 24 * time.Hour
+	BillingPendingMaxAge           = 2 * time.Hour
+	BillingCompensateIntervalSec   = 5
+	FailoverBillingModeUserPays    = "user_pays_cumulative"
 )
 
 var (
@@ -204,6 +205,23 @@ func GetFailoverFailureWaitTimeout() time.Duration {
 		ms = MaxFailoverFailWaitMs
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+// GetMaxFallbackFloorQuota returns the upper bound for FallbackFloorQuota when
+// preConsumedQuota is 0 (trusted zero-preconsume users). It reads
+// ZZ_QUALITY_FAILOVER_MAX_ESTIMATED_COST_USD and defaults to $5.0 USD.
+func GetMaxFallbackFloorQuota() int {
+	maxCost := decimal.NewFromFloat(DefaultMaxFallbackFloorCostUSD)
+	if raw := strings.TrimSpace(os.Getenv("ZZ_QUALITY_FAILOVER_MAX_ESTIMATED_COST_USD")); raw != "" {
+		if parsed, err := decimal.NewFromString(raw); err == nil && parsed.IsPositive() {
+			maxCost = parsed
+		}
+	}
+	quota := common.QuotaFromDecimal(maxCost.Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+	if quota <= 0 {
+		return common.MaxQuota
+	}
+	return quota
 }
 
 // GetDefaultRetailMarkup returns the default retail markup (reading
@@ -622,10 +640,11 @@ func ReleaseBillingSettlementIdempotency(rdb *redis.Client, reqID, eventID, atte
 // PendingBillingMeta stores minimal non-secret request-level context in Redis
 // for the narrow pending_evidence compensator (never stores plaintext TokenKey
 // and never scans SQL/CH tables).
-// FallbackFloorQuota persists the conservative locally computed delivery cost
-// (clamped to [0, PreConsumedQuota]) so 2h pending expiry settles safely instead
-// of confiscating PreConsumedQuota. Legacy Redis entries lacking this field
-// unmarshal as 0, safely refunding PreConsumedQuota on expiry.
+// FallbackFloorQuota persists the conservative locally computed delivery cost:
+// clamped to [0, PreConsumedQuota] when PreConsumedQuota > 0, or to
+// [0, GetMaxFallbackFloorQuota()] for trusted zero-preconsume users
+// (PreConsumedQuota <= 0). Legacy Redis entries lacking this field unmarshal
+// as 0, safely refunding PreConsumedQuota on expiry.
 type PendingBillingMeta struct {
 	RequestID          string  `json:"request_id"`
 	UserID             int     `json:"user_id"`
@@ -646,13 +665,13 @@ type PendingBillingMeta struct {
 }
 
 func clampFallbackFloorQuota(fallbackFloorQuota, preConsumedQuota int) int {
-	if fallbackFloorQuota <= 0 || preConsumedQuota <= 0 {
+	if fallbackFloorQuota <= 0 {
 		return 0
 	}
-	if fallbackFloorQuota > preConsumedQuota {
-		return preConsumedQuota
+	if preConsumedQuota > 0 {
+		return min(fallbackFloorQuota, preConsumedQuota)
 	}
-	return fallbackFloorQuota
+	return min(fallbackFloorQuota, GetMaxFallbackFloorQuota())
 }
 
 func EnqueuePendingBillingEvidence(rdb *redis.Client, meta PendingBillingMeta) error {
@@ -698,60 +717,40 @@ func removePendingBillingEntry(ctx context.Context, rdb *redis.Client, reqID str
 
 func applyPendingQuotaDelta(meta PendingBillingMeta, actualQuota int) error {
 	delta := actualQuota - meta.PreConsumedQuota
-	if delta != 0 {
-		if meta.BillingSource == BillingSourceSubscription && meta.SubscriptionID > 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(meta.SubscriptionID, int64(delta)); err != nil {
-				return err
-			}
-		} else {
-			if delta > 0 {
-				if err := model.DecreaseUserQuota(meta.UserID, delta, false); err != nil {
-					return err
-				}
-			} else {
-				if err := model.IncreaseUserQuota(meta.UserID, -delta, false); err != nil {
-					return err
-				}
-			}
+	if delta == 0 {
+		return nil
+	}
+	if err := model.ApplyPendingBillingQuotaDeltaTx(model.PendingBillingQuotaDeltaParams{
+		UserID:         meta.UserID,
+		TokenID:        meta.TokenID,
+		ChannelID:      meta.ChannelID,
+		IsPlayground:   meta.IsPlayground,
+		IsSubscription: meta.BillingSource == BillingSourceSubscription && meta.SubscriptionID > 0,
+		SubscriptionID: meta.SubscriptionID,
+		Delta:          delta,
+	}); err != nil {
+		return err
+	}
+	if common.DataExportEnabled {
+		username := meta.Username
+		if username == "" && meta.UserID > 0 {
+			username, _ = model.GetUsernameById(meta.UserID, false)
 		}
-		if !meta.IsPlayground && meta.TokenID > 0 {
-			if delta > 0 {
-				if err := model.DecreaseTokenQuotaById(meta.TokenID, delta); err != nil {
-					return err
-				}
-			} else {
-				if err := model.IncreaseTokenQuotaById(meta.TokenID, -delta); err != nil {
-					return err
-				}
-			}
+		createdAt := meta.CreatedAtUnix
+		if createdAt <= 0 {
+			createdAt = common.GetTimestamp()
 		}
-		if meta.UserID > 0 {
-			model.UpdateUserUsedQuota(meta.UserID, delta)
-		}
-		if meta.ChannelID > 0 {
-			model.UpdateChannelUsedQuota(meta.ChannelID, delta)
-		}
-		if common.DataExportEnabled {
-			username := meta.Username
-			if username == "" && meta.UserID > 0 {
-				username, _ = model.GetUsernameById(meta.UserID, false)
-			}
-			createdAt := meta.CreatedAtUnix
-			if createdAt <= 0 {
-				createdAt = common.GetTimestamp()
-			}
-			model.AdjustQuotaDataDelta(model.QuotaDataLogParams{
-				UserID:    meta.UserID,
-				Username:  username,
-				ModelName: meta.ModelName,
-				Quota:     delta,
-				CreatedAt: createdAt,
-				UseGroup:  meta.Group,
-				TokenID:   meta.TokenID,
-				ChannelID: meta.ChannelID,
-				NodeName:  common.NodeName,
-			})
-		}
+		model.AdjustQuotaDataDelta(model.QuotaDataLogParams{
+			UserID:    meta.UserID,
+			Username:  username,
+			ModelName: meta.ModelName,
+			Quota:     delta,
+			CreatedAt: createdAt,
+			UseGroup:  meta.Group,
+			TokenID:   meta.TokenID,
+			ChannelID: meta.ChannelID,
+			NodeName:  common.NodeName,
+		})
 	}
 	return nil
 }
@@ -824,7 +823,11 @@ func settleExpiredPendingBilling(ctx context.Context, rdb *redis.Client, reqID s
 	}
 	ok := settlePendingEntry(ctx, rdb, reqID, meta, "expired_fallback", "expiry", fallbackQuota, fields, "pending_evidence expiry")
 	if ok {
-		common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (refunded=%d)", reqID, fallbackQuota, meta.PreConsumedQuota-fallbackQuota))
+		if fallbackQuota > meta.PreConsumedQuota {
+			common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (charged=%d)", reqID, fallbackQuota, fallbackQuota-meta.PreConsumedQuota))
+		} else {
+			common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (refunded=%d)", reqID, fallbackQuota, meta.PreConsumedQuota-fallbackQuota))
+		}
 	}
 	return ok
 }

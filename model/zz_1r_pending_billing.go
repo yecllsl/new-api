@@ -170,3 +170,145 @@ func DecreaseTokenQuotaById(tokenId int, quota int) error {
 	}
 	return DecreaseTokenQuota(tokenId, key, quota)
 }
+
+// PendingBillingQuotaDeltaParams describes the atomic settlement delta applied
+// by the 1R-Full pending_evidence compensator. Positive Delta charges more;
+// negative Delta refunds.
+type PendingBillingQuotaDeltaParams struct {
+	UserID         int
+	TokenID        int
+	ChannelID      int
+	IsPlayground   bool
+	IsSubscription bool
+	SubscriptionID int
+	Delta          int
+}
+
+// ApplyPendingBillingQuotaDeltaTx atomically applies user/subscription quota,
+// token quota, user used_quota, and channel used_quota inside a single DB
+// transaction without touching the in-memory batchUpdate queue. Redis caches
+// are refreshed on a best-effort basis only after the transaction commits.
+func ApplyPendingBillingQuotaDeltaTx(params PendingBillingQuotaDeltaParams) error {
+	if params.Delta == 0 {
+		return nil
+	}
+	if params.Delta < 0 && -params.Delta < 0 {
+		return errors.New("quota delta overflow")
+	}
+	if DB == nil {
+		return errors.New("database unavailable")
+	}
+
+	isSub := params.IsSubscription && params.SubscriptionID > 0
+	if !isSub && params.Delta < 0 {
+		if err := common.ValidateWalletQuota(-params.Delta); err != nil {
+			return err
+		}
+	}
+
+	var tokenKey string
+	userQuotaUpdated := false
+	tokenQuotaUpdated := false
+
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if isSub {
+			if err := postConsumeUserSubscriptionDeltaTx(tx, params.SubscriptionID, int64(params.Delta)); err != nil {
+				return err
+			}
+			if params.UserID > 0 {
+				if err := tx.Model(&User{}).Where("id = ?", params.UserID).
+					Update("used_quota", gorm.Expr("used_quota + ?", params.Delta)).Error; err != nil {
+					return err
+				}
+			}
+		} else if params.UserID > 0 {
+			if params.Delta > 0 {
+				if err := tx.Model(&User{}).Where("id = ?", params.UserID).Updates(map[string]any{
+					"quota":      gorm.Expr("quota - ?", params.Delta),
+					"used_quota": gorm.Expr("used_quota + ?", params.Delta),
+				}).Error; err != nil {
+					return err
+				}
+			} else {
+				refund := -params.Delta
+				result := tx.Model(&User{}).
+					Where("id = ? AND quota <= ?", params.UserID, common.MaxWalletQuota-refund).
+					Updates(map[string]any{
+						"quota":      gorm.Expr("quota + ?", refund),
+						"used_quota": gorm.Expr("used_quota + ?", params.Delta),
+					})
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					var count int64
+					if err := tx.Model(&User{}).Where("id = ?", params.UserID).Count(&count).Error; err != nil {
+						return err
+					}
+					if count == 0 {
+						return gorm.ErrRecordNotFound
+					}
+					return ErrWalletQuotaLimitExceeded
+				}
+			}
+			userQuotaUpdated = true
+		}
+
+		if !params.IsPlayground && params.TokenID > 0 {
+			var token Token
+			tokenErr := tx.Select("id", commonKeyCol).Where("id = ?", params.TokenID).Take(&token).Error
+			if tokenErr != nil && !errors.Is(tokenErr, gorm.ErrRecordNotFound) {
+				return tokenErr
+			}
+			if tokenErr == nil {
+				tokenUpdates := map[string]any{
+					"accessed_time": common.GetTimestamp(),
+				}
+				if params.Delta > 0 {
+					tokenUpdates["remain_quota"] = gorm.Expr("remain_quota - ?", params.Delta)
+					tokenUpdates["used_quota"] = gorm.Expr("used_quota + ?", params.Delta)
+				} else {
+					refund := -params.Delta
+					tokenUpdates["remain_quota"] = gorm.Expr("remain_quota + ?", refund)
+					tokenUpdates["used_quota"] = gorm.Expr("used_quota - ?", refund)
+				}
+				if err := tx.Model(&Token{}).Where("id = ?", params.TokenID).Updates(tokenUpdates).Error; err != nil {
+					return err
+				}
+				tokenKey = token.Key
+				tokenQuotaUpdated = true
+			}
+		}
+
+		if params.ChannelID > 0 {
+			if err := tx.Model(&Channel{}).Where("id = ?", params.ChannelID).
+				Update("used_quota", gorm.Expr("used_quota + ?", params.Delta)).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if common.RedisEnabled && common.RDB != nil {
+		if userQuotaUpdated {
+			var cacheErr error
+			if params.Delta > 0 {
+				cacheErr = cacheDecrUserQuota(params.UserID, int64(params.Delta))
+			} else {
+				cacheErr = cacheIncrUserQuota(params.UserID, int64(-params.Delta))
+			}
+			if cacheErr != nil {
+				common.SysLog(common.LogText("failed to sync pending billing user quota cache: user_id=%d delta=%d error=%s", params.UserID, params.Delta, cacheErr.Error()))
+			}
+		}
+		if tokenQuotaUpdated && tokenKey != "" {
+			if _, cacheErr := cacheApplyTokenQuotaDelta(params.TokenID, tokenKey, int64(-params.Delta)); cacheErr != nil {
+				common.SysLog(common.LogText("failed to sync pending billing token quota cache: token_id=%d delta=%d error=%s", params.TokenID, params.Delta, cacheErr.Error()))
+			}
+		}
+	}
+	return nil
+}
