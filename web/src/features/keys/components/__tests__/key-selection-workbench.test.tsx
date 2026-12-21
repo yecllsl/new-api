@@ -1561,6 +1561,7 @@ describe('Key Selection Workbench', () => {
     )
 
     // Switch back to route-cost -> automatically restores routed rate view (priceMode=false)
+    // and resets sampleModel away from direct-only custom model
     await user.click(screen.getByTestId('strategy-group-route-cost'))
     expect(
       await within(hero).findByTestId('retail-rate-band')
@@ -1568,5 +1569,11 @@ describe('Key Selection Workbench', () => {
     expect(
       within(hero).getByRole('button', { name: '切换为价格' })
     ).toBeInTheDocument()
+    const routedCalls = previewCalls.filter(
+      (call) => call.group === 'route-cost'
+    )
+    const lastRoutedReq = routedCalls.at(-1)
+    expect(lastRoutedReq?.sample_model).not.toBe('kimi-k3.1-pro')
+    expect(lastRoutedReq?.sample_model).toBe('gpt-5.4')
   })
 })

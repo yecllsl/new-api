@@ -891,8 +891,18 @@ export function ApiKeysMutateDrawer({
       }
 
       setSelection((prev) => {
+        const nextFamily: KeySelectionFamily = wasDirect ? 'all' : prev.family
+        const nextSampleModel = wasDirect
+          ? pickSampleModel({
+              modality: prev.modality,
+              family: nextFamily,
+              sampleModelsMap: effectiveCapabilities?.sample_models,
+            })
+          : prev.sampleModel
         const next = {
           ...prev,
+          family: nextFamily,
+          sampleModel: nextSampleModel,
           qualityGate,
           priceMode: wasDirect ? false : prev.priceMode,
         }
