@@ -18,6 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import {
+  act,
   cleanup,
   render,
   screen,
@@ -33,6 +41,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
+import { ApiKeys } from '../../index'
+import { KEY_SELECTION_CAPABILITIES_STORAGE_KEY } from '../../lib/key-selection'
 import type {
   ApiKey,
   KeySelectionCapabilities,
@@ -126,18 +136,24 @@ const PREVIEW_UNAVAILABLE_CLIPPED: RatePreviewResponse = {
 
 const PREVIEW_DIRECT_BAIDU: RatePreviewResponse = {
   status: 'available',
-  estimated_rate: 1.1,
-  jump_rate: 1.1,
-  display_low: '1.1',
-  display_high: '1.2',
-  has_backup: true,
+  estimated_rate: 0.5,
+  jump_rate: 0.5,
+  display_low: '0.50',
+  display_high: '0.50',
+  has_backup: false,
   clip_reasons: [],
-  snapshot_version: 'v20261210_01',
-  official_price_per_1m: { input_usd: 0.55, output_usd: 2.19 },
+  snapshot_version: 'direct:1766316000',
+  official_price_per_1m: { input_usd: 0.56, output_usd: 1.68 },
   direct_channel_preview: {
     group: 'baidu',
     mode: 'direct',
-    models: ['deepseek-v4.1-flash-1017'],
+    pricing_source: 'newapi_manual',
+    quota_type: 0,
+    input_usd_per_1m: 0.28,
+    output_usd_per_1m: 0.42,
+    per_request_usd: null,
+    equivalent_rate: 0.5,
+    models: ['deepseek-v4.1-flash-1017', 'kimi-k3.1-pro'],
   },
 }
 
@@ -167,17 +183,23 @@ async function createTestI18n(lng: 'en' | 'zhCN' = 'zhCN') {
 
 interface MockFixtureOptions {
   capabilities?: KeySelectionCapabilities | null
+  capabilitiesPromise?: Promise<{ data: unknown }>
   previewHandler?: (payload: RatePreviewRequest) => RatePreviewResponse
   tokenDetail?: ApiKey
 }
 
 function setupWorkbenchMocks(options: MockFixtureOptions = {}) {
+  const getCalls: string[] = []
   const previewCalls: RatePreviewRequest[] = []
   const createdPayloads: Array<Record<string, unknown>> = []
   const updatedPayloads: Array<Record<string, unknown>> = []
 
   apiClient.get = async (url) => {
+    getCalls.push(url)
     if (url === '/api/zz/capabilities') {
+      if (options.capabilitiesPromise) {
+        return options.capabilitiesPromise
+      }
       if (options.capabilities === null) {
         throw new Error('404 Not Found')
       }
@@ -212,6 +234,14 @@ function setupWorkbenchMocks(options: MockFixtureOptions = {}) {
         },
       }
     }
+    if (url.startsWith('/api/token/?')) {
+      return {
+        data: {
+          success: true,
+          data: { items: [], total: 0, page: 1, page_size: 20 },
+        },
+      }
+    }
     if (url.startsWith('/api/token/') && options.tokenDetail) {
       return { data: { success: true, data: options.tokenDetail } }
     }
@@ -242,7 +272,7 @@ function setupWorkbenchMocks(options: MockFixtureOptions = {}) {
     throw new Error(`Unexpected PUT ${url}`)
   }
 
-  return { previewCalls, createdPayloads, updatedPayloads }
+  return { getCalls, previewCalls, createdPayloads, updatedPayloads }
 }
 
 async function renderWorkbenchDrawer(params?: {
@@ -277,6 +307,7 @@ async function renderWorkbenchDrawer(params?: {
 
 afterEach(() => {
   cleanup()
+  localStorage.clear()
   apiClient.get = originalGet
   apiClient.post = originalPost
   apiClient.put = originalPut
@@ -289,7 +320,9 @@ describe('Key Selection Workbench', () => {
     setupWorkbenchMocks({ capabilities: null })
     await renderWorkbenchDrawer({ lng: 'en' })
 
-    const submitBtn = screen.getByRole('button', { name: 'Save changes' })
+    const submitBtn = await screen.findByRole('button', {
+      name: 'Save changes',
+    })
     await waitFor(() => expect(submitBtn).toBeEnabled())
     expect(
       screen.queryByTestId('key-selection-workbench')
@@ -329,7 +362,9 @@ describe('Key Selection Workbench', () => {
 
     expect(screen.getByTestId('strategy-group-route-cost')).toBeEnabled()
     expect(screen.getByTestId('strategy-group-quality')).toBeEnabled()
-    expect(screen.getByTestId('strategy-group-route-cache')).toBeEnabled()
+    await waitFor(() =>
+      expect(screen.getByTestId('strategy-group-route-cache')).toBeEnabled()
+    )
     expect(screen.getByTestId('strategy-group-route-fast')).toBeDisabled()
     expect(screen.getByTestId('strategy-group-route-fast')).toHaveTextContent(
       '即将开放'
@@ -687,10 +722,12 @@ describe('Key Selection Workbench', () => {
     await screen.findByTestId('key-selection-workbench')
     const tierTrigger = screen.getByLabelText('子分类')
 
-    // Initial disabled state (family = all)
+    // Initial disabled state (family = all) once live calibrated capabilities resolve
     expect(tierTrigger).toBeDisabled()
-    expect(tierTrigger).toHaveTextContent(
-      '仅 LLM 的 GPT / Claude / Grok 系列可用'
+    await waitFor(() =>
+      expect(tierTrigger).toHaveTextContent(
+        '仅 LLM 的 GPT / Claude / Grok 系列可用'
+      )
     )
     expect(document.body.textContent).not.toContain('__none__')
 
@@ -1020,5 +1057,516 @@ describe('Key Selection Workbench', () => {
         screen.getByRole('button', { name: familyLabel })
       ).toBeInTheDocument()
     }
+  })
+
+  test('renders 1320px workbench immediately on frame 0 while /api/zz/capabilities is pending and skips redundant group queries', async () => {
+    let resolveCapabilities!: (value: { data: unknown }) => void
+    const pendingCapabilities = new Promise<{ data: unknown }>((resolve) => {
+      resolveCapabilities = resolve
+    })
+    const { getCalls } = setupWorkbenchMocks({
+      capabilitiesPromise: pendingCapabilities,
+    })
+
+    await renderWorkbenchDrawer()
+
+    // Synchronously on frame 0 (before /api/zz/capabilities resolves):
+    const workbench = screen.getByTestId('key-selection-workbench')
+    expect(workbench).toBeInTheDocument()
+    expect(workbench.closest('.zz-workbench')).not.toBeNull()
+    expect(
+      screen.queryByText(zh.translation['Select a group'])
+    ).not.toBeInTheDocument()
+    // Default placeholder shows Calculating... rather than 暂无 while capabilities is pending
+    const hero = screen.getByTestId('rate-hero-box')
+    expect(hero).toHaveTextContent(zh.translation['Calculating...'])
+    expect(hero).not.toHaveTextContent(
+      zh.translation['zz.previewUnavailableHero']
+    )
+    // Default fallback has route-cache disabled until live capabilities arrive
+    expect(screen.getByTestId('strategy-group-route-cache')).toBeDisabled()
+
+    // Redundant legacy queries must NOT fire in workbench mode
+    expect(getCalls).not.toContain('/api/user/self/groups')
+    expect(getCalls).not.toContain('/api/token/auto-groups')
+
+    // Resolve live capabilities and verify smooth upgrade without legacy group queries
+    await act(async () => {
+      resolveCapabilities({ data: CAPABILITIES_CALIBRATED })
+    })
+
+    await waitFor(() =>
+      expect(screen.getByTestId('strategy-group-route-cache')).toBeEnabled()
+    )
+    expect(getCalls).not.toContain('/api/user/self/groups')
+    expect(getCalls).not.toContain('/api/token/auto-groups')
+  })
+
+  test('persists capabilities to localStorage for frame-0 reuse and falls back to native form on 404 even with cache', async () => {
+    const capabilitiesWithVolcano: KeySelectionCapabilities = {
+      ...CAPABILITIES_CALIBRATED,
+      groups: [
+        ...CAPABILITIES_CALIBRATED.groups,
+        { id: 'volcano', label: '火山直连', mode: 'direct', status: 'open' },
+      ],
+      direct_models: {
+        baidu: ['deepseek-v4.1-flash-1017', 'kimi-k3.1-pro'],
+        volcano: ['doubao-pro-256k'],
+      },
+    }
+
+    setupWorkbenchMocks({ capabilities: capabilitiesWithVolcano })
+    await renderWorkbenchDrawer()
+
+    await waitFor(() =>
+      expect(screen.getByTestId('strategy-group-volcano')).toBeEnabled()
+    )
+    expect(
+      localStorage.getItem(KEY_SELECTION_CAPABILITIES_STORAGE_KEY)
+    ).toContain('volcano')
+
+    cleanup()
+
+    // Reopen while /api/zz/capabilities is pending -> frame 0 uses cached capabilities (includes volcano!)
+    let rejectCapabilities!: (err: Error) => void
+    const pendingThenFail = new Promise<{ data: unknown }>(
+      (_resolve, reject) => {
+        rejectCapabilities = reject
+      }
+    )
+    setupWorkbenchMocks({ capabilitiesPromise: pendingThenFail })
+    await renderWorkbenchDrawer({ lng: 'en' })
+
+    expect(screen.getByTestId('key-selection-workbench')).toBeInTheDocument()
+    expect(screen.getByTestId('strategy-group-volcano')).toBeEnabled()
+
+    // When /api/zz/capabilities errors (404), drawer falls back cleanly to 620px native form
+    await act(async () => {
+      rejectCapabilities(new Error('404 Not Found'))
+    })
+
+    const saveBtn = await screen.findByRole('button', { name: 'Save changes' })
+    await waitFor(() => expect(saveBtn).toBeEnabled())
+    expect(
+      screen.queryByTestId('key-selection-workbench')
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('Group')).toBeInTheDocument()
+  })
+
+  test('prefetches /api/zz/capabilities on /keys page mount', async () => {
+    const { getCalls } = setupWorkbenchMocks()
+    const i18n = await createTestI18n('zhCN')
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    clients.push(queryClient)
+
+    const root = createRootRoute()
+    const auth = createRoute({
+      getParentRoute: () => root,
+      id: '_authenticated',
+    })
+    const keysRoute = createRoute({
+      getParentRoute: () => auth,
+      path: 'keys/',
+      component: ApiKeys,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([auth.addChildren([keysRoute])]),
+      history: createMemoryHistory({ initialEntries: ['/keys/'] }),
+    })
+    await router.load()
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <I18nextProvider i18n={i18n}>
+          <TooltipProvider>
+            <RouterProvider router={router} />
+          </TooltipProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => expect(getCalls).toContain('/api/zz/capabilities'))
+    await waitFor(() =>
+      expect(queryClient.getQueryData(['key-selection-capabilities'])).toEqual(
+        CAPABILITIES_CALIBRATED
+      )
+    )
+    expect(
+      localStorage.getItem(KEY_SELECTION_CAPABILITIES_STORAGE_KEY)
+    ).not.toBeNull()
+  })
+
+  test('debounces rapid max_rate typing by 150ms into a single rate-preview request and syncs immediately on clear', async () => {
+    const { previewCalls } = setupWorkbenchMocks()
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    await waitFor(() => expect(previewCalls.length).toBeGreaterThanOrEqual(1))
+    const initialCount = previewCalls.length
+
+    const maxRateInput = screen.getByLabelText('倍率上限')
+    await user.type(maxRateInput, '0.35')
+
+    await waitFor(() =>
+      expect(previewCalls.slice(initialCount)).toHaveLength(1)
+    )
+    expect(previewCalls.at(-1)?.max_rate).toBe(0.35)
+
+    // Clearing max_rate syncs immediately without waiting for debounce
+    const countBeforeClear = previewCalls.length
+    await user.click(
+      screen.getByRole('button', { name: zh.translation['Clear'] })
+    )
+    await waitFor(() =>
+      expect(previewCalls.length).toBeGreaterThan(countBeforeClear)
+    )
+    expect(previewCalls.at(-1)?.max_rate).toBeNull()
+  })
+
+  test('direct mode defaults to manual price view (D1), toggles to single equivalent rate without routed copy, and supports generic direct groups', async () => {
+    const capabilitiesWithMultiDirect: KeySelectionCapabilities = {
+      ...CAPABILITIES_CALIBRATED,
+      groups: [
+        ...CAPABILITIES_CALIBRATED.groups,
+        { id: 'volcano', label: '火山直连', mode: 'direct', status: 'open' },
+      ],
+      direct_models: {
+        baidu: ['deepseek-v4.1-flash-1017', 'kimi-k3.1-pro'],
+        volcano: ['kimi-k3.1-pro', 'doubao-pro-256k'],
+      },
+    }
+    const previewVolcanoKimi: RatePreviewResponse = {
+      status: 'available',
+      estimated_rate: 0.4,
+      jump_rate: 0.4,
+      display_low: '0.40',
+      display_high: '0.40',
+      has_backup: false,
+      clip_reasons: [],
+      snapshot_version: 'direct:1766316001',
+      official_price_per_1m: { input_usd: 1.0, output_usd: 4.0 },
+      direct_channel_preview: {
+        group: 'volcano',
+        mode: 'direct',
+        pricing_source: 'newapi_manual',
+        quota_type: 0,
+        input_usd_per_1m: 0.4,
+        output_usd_per_1m: 1.2,
+        per_request_usd: null,
+        equivalent_rate: 0.4,
+        models: ['kimi-k3.1-pro', 'doubao-pro-256k'],
+      },
+    }
+    const { createdPayloads } = setupWorkbenchMocks({
+      capabilities: capabilitiesWithMultiDirect,
+      previewHandler: (payload) => {
+        if (payload.group === 'baidu') return PREVIEW_DIRECT_BAIDU
+        if (payload.group === 'volcano') return previewVolcanoKimi
+        return PREVIEW_AVAILABLE_WITH_PRICE
+      },
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    await user.click(screen.getByTestId('strategy-group-baidu'))
+
+    const hero = screen.getByTestId('rate-hero-box')
+    await waitFor(() =>
+      expect(hero).toHaveAttribute('data-status', 'available')
+    )
+
+    // Default view for direct mode is manual price view (output 0.42 != official 1.68 * 0.5 = 0.84)
+    expect(
+      await within(hero).findByTestId('direct-input-price')
+    ).toHaveTextContent('0.28 积分')
+    expect(within(hero).getByTestId('direct-output-price')).toHaveTextContent(
+      '0.42 积分'
+    )
+    expect(hero).not.toHaveTextContent('0.84 积分')
+    expect(hero).not.toHaveTextContent(
+      zh.translation['zz.previewUnavailableHero']
+    )
+    expect(hero).not.toHaveTextContent('无备用节点')
+    expect(hero).not.toHaveTextContent('首跳约')
+
+    // Toggle to rate view -> shows single equivalent rate 0.50x without routed-only copy
+    await user.click(within(hero).getByRole('button', { name: '切换为倍率' }))
+    expect(within(hero).getByTestId('retail-rate-band')).toHaveTextContent(
+      '0.50x'
+    )
+    expect(
+      within(hero).getByTestId('retail-rate-band').textContent
+    ).not.toContain('–')
+    expect(hero).not.toHaveTextContent('首跳约')
+    expect(hero).not.toHaveTextContent('无备用节点')
+
+    // Select second dynamic direct group (volcano) -> defaults back to manual price view, does not hardcode deepseek
+    await user.click(screen.getByTestId('strategy-group-volcano'))
+    expect(
+      await within(hero).findByTestId('direct-input-price')
+    ).toHaveTextContent('0.40 积分')
+    expect(within(hero).getByTestId('direct-output-price')).toHaveTextContent(
+      '1.20 积分'
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: zh.translation['Create API Key'] })
+    )
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.group).toBe('volcano')
+    expect(createdPayloads[0]?.name).toMatch(/^volcano-direct-[a-z0-9]{4}$/)
+    expect(createdPayloads[0]?.selection_scope).toMatchObject({
+      mode: 'direct',
+      modality: 'llm',
+      family: 'kimi',
+      display_tier: '',
+      max_rate: null,
+      quality_gate: false,
+    })
+  })
+
+  test('direct mode shows manual price even when official price is missing (display_low=null) and shows 暂无法换算 in rate view', async () => {
+    const directMissingOfficial: RatePreviewResponse = {
+      status: 'available',
+      estimated_rate: null,
+      jump_rate: null,
+      display_low: null,
+      display_high: null,
+      has_backup: false,
+      clip_reasons: [],
+      snapshot_version: 'direct:1766316002',
+      official_price_per_1m: null,
+      direct_channel_preview: {
+        group: 'baidu',
+        mode: 'direct',
+        pricing_source: 'newapi_manual',
+        quota_type: 0,
+        input_usd_per_1m: 0.3,
+        output_usd_per_1m: 0.9,
+        per_request_usd: null,
+        equivalent_rate: null,
+        models: ['deepseek-v4.1-flash-1017'],
+      },
+    }
+    setupWorkbenchMocks({
+      capabilities: {
+        ...CAPABILITIES_CALIBRATED,
+        direct_models: { baidu: ['deepseek-v4.1-flash-1017'] },
+      },
+      previewHandler: (payload) =>
+        payload.group === 'baidu'
+          ? directMissingOfficial
+          : PREVIEW_AVAILABLE_WITH_PRICE,
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    await user.click(screen.getByTestId('strategy-group-baidu'))
+
+    const hero = screen.getByTestId('rate-hero-box')
+    await waitFor(() =>
+      expect(hero).toHaveAttribute('data-status', 'available')
+    )
+    expect(
+      await within(hero).findByTestId('direct-input-price')
+    ).toHaveTextContent('0.30 积分')
+    expect(within(hero).getByTestId('direct-output-price')).toHaveTextContent(
+      '0.90 积分'
+    )
+    expect(hero).not.toHaveTextContent(
+      zh.translation['zz.previewUnavailableHero']
+    )
+
+    // Toggle to rate view -> 暂无法换算
+    await user.click(within(hero).getByRole('button', { name: '切换为倍率' }))
+    expect(
+      within(hero).getByTestId('price-unavailable-text')
+    ).toHaveTextContent('暂无法换算')
+
+    // Toggle back to price view -> manual price still shown cleanly
+    await user.click(within(hero).getByRole('button', { name: '切换为价格' }))
+    expect(within(hero).getByTestId('direct-input-price')).toHaveTextContent(
+      '0.30 积分'
+    )
+    expect(within(hero).getByTestId('direct-output-price')).toHaveTextContent(
+      '0.90 积分'
+    )
+  })
+
+  test('direct mode renders per-request price (quota_type=1) and shows 暂无 when manual price is unavailable', async () => {
+    const directPerRequest: RatePreviewResponse = {
+      status: 'available',
+      estimated_rate: null,
+      jump_rate: null,
+      display_low: null,
+      display_high: null,
+      has_backup: false,
+      clip_reasons: [],
+      snapshot_version: 'direct:1766316003',
+      official_price_per_1m: null,
+      direct_channel_preview: {
+        group: 'baidu',
+        mode: 'direct',
+        pricing_source: 'newapi_manual',
+        quota_type: 1,
+        input_usd_per_1m: null,
+        output_usd_per_1m: null,
+        per_request_usd: 0.05,
+        equivalent_rate: null,
+        models: ['ernie-image-v1', 'unpriced-model'],
+      },
+    }
+    const directUnavailable: RatePreviewResponse = {
+      status: 'unavailable',
+      estimated_rate: null,
+      jump_rate: null,
+      display_low: null,
+      display_high: null,
+      has_backup: false,
+      clip_reasons: [],
+      snapshot_version: 'direct:1766316003',
+      official_price_per_1m: null,
+      direct_channel_preview: {
+        group: 'baidu',
+        mode: 'direct',
+        pricing_source: 'newapi_manual',
+        quota_type: null,
+        input_usd_per_1m: null,
+        output_usd_per_1m: null,
+        per_request_usd: null,
+        equivalent_rate: null,
+        models: ['ernie-image-v1', 'unpriced-model'],
+      },
+    }
+    setupWorkbenchMocks({
+      capabilities: {
+        ...CAPABILITIES_CALIBRATED,
+        direct_models: { baidu: ['ernie-image-v1', 'unpriced-model'] },
+      },
+      previewHandler: (payload) => {
+        if (payload.group === 'baidu') {
+          return payload.sample_model === 'unpriced-model'
+            ? directUnavailable
+            : directPerRequest
+        }
+        return PREVIEW_AVAILABLE_WITH_PRICE
+      },
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    await user.click(screen.getByTestId('strategy-group-baidu'))
+
+    const hero = screen.getByTestId('rate-hero-box')
+    expect(
+      await within(hero).findByTestId('direct-per-request-price')
+    ).toHaveTextContent('0.05 积分')
+    expect(hero).toHaveTextContent(zh.translation['Per request'])
+
+    // Rate view for per-request shows 暂无法换算
+    await user.click(within(hero).getByRole('button', { name: '切换为倍率' }))
+    expect(
+      within(hero).getByTestId('price-unavailable-text')
+    ).toHaveTextContent('暂无法换算')
+
+    // Switch to unpriced direct model -> honestly shows 暂无
+    await user.click(
+      within(hero).getByRole('button', { name: 'unpriced-model' })
+    )
+    await waitFor(() =>
+      expect(hero).toHaveAttribute('data-status', 'unavailable')
+    )
+    expect(hero).toHaveTextContent(zh.translation['zz.previewUnavailableHero'])
+  })
+
+  test('lists dynamic direct_models in preview selector, updates price on model switch, and restores routed rate view when returning to route-cost', async () => {
+    const previewBaiduKimi: RatePreviewResponse = {
+      status: 'available',
+      estimated_rate: 0.6,
+      jump_rate: 0.6,
+      display_low: '0.60',
+      display_high: '0.60',
+      has_backup: false,
+      clip_reasons: [],
+      snapshot_version: 'direct:1766316004',
+      official_price_per_1m: { input_usd: 1.0, output_usd: 3.0 },
+      direct_channel_preview: {
+        group: 'baidu',
+        mode: 'direct',
+        pricing_source: 'newapi_manual',
+        quota_type: 0,
+        input_usd_per_1m: 0.6,
+        output_usd_per_1m: 1.8,
+        per_request_usd: null,
+        equivalent_rate: 0.6,
+        models: ['deepseek-v4.1-flash-1017', 'kimi-k3.1-pro'],
+      },
+    }
+    const { previewCalls } = setupWorkbenchMocks({
+      capabilities: {
+        ...CAPABILITIES_CALIBRATED,
+        direct_models: {
+          baidu: ['deepseek-v4.1-flash-1017', 'kimi-k3.1-pro'],
+        },
+      },
+      previewHandler: (payload) => {
+        if (payload.group === 'baidu') {
+          return payload.sample_model === 'kimi-k3.1-pro'
+            ? previewBaiduKimi
+            : PREVIEW_DIRECT_BAIDU
+        }
+        return PREVIEW_AVAILABLE_WITH_PRICE
+      },
+    })
+    const user = userEvent.setup()
+    await renderWorkbenchDrawer()
+
+    await screen.findByTestId('key-selection-workbench')
+    await user.click(screen.getByTestId('strategy-group-baidu'))
+
+    const hero = screen.getByTestId('rate-hero-box')
+    expect(
+      await within(hero).findByTestId('direct-input-price')
+    ).toHaveTextContent('0.28 积分')
+    expect(
+      within(hero).getByRole('button', { name: 'deepseek-v4.1-flash-1017' })
+    ).toBeInTheDocument()
+    expect(
+      within(hero).getByRole('button', { name: 'kimi-k3.1-pro' })
+    ).toBeInTheDocument()
+
+    // Switch direct model to kimi-k3.1-pro -> sends new sample_model and updates price
+    await user.click(
+      within(hero).getByRole('button', { name: 'kimi-k3.1-pro' })
+    )
+    await waitFor(() =>
+      expect(
+        previewCalls.some(
+          (call) =>
+            call.group === 'baidu' && call.sample_model === 'kimi-k3.1-pro'
+        )
+      ).toBe(true)
+    )
+    expect(
+      await within(hero).findByTestId('direct-input-price')
+    ).toHaveTextContent('0.60 积分')
+    expect(within(hero).getByTestId('direct-output-price')).toHaveTextContent(
+      '1.80 积分'
+    )
+
+    // Switch back to route-cost -> automatically restores routed rate view (priceMode=false)
+    await user.click(screen.getByTestId('strategy-group-route-cost'))
+    expect(
+      await within(hero).findByTestId('retail-rate-band')
+    ).toHaveTextContent('0.22x – 0.36x')
+    expect(
+      within(hero).getByRole('button', { name: '切换为价格' })
+    ).toBeInTheDocument()
   })
 })

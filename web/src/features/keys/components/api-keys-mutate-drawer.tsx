@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -96,13 +96,18 @@ import {
 } from '../lib'
 import {
   buildSelectionScopePayload,
+  DEFAULT_KEY_SELECTION_CAPABILITIES,
   generateAutoKeyName,
+  getDirectModelOptions,
   hydrateSelectionState,
+  inferSampleModelFamily,
   isDirectCapabilityGroup,
   isValidDisplayTier,
   matchQuickPreset,
   pickSampleModel,
   QUICK_PRESET_OPTIONS,
+  readCachedKeySelectionCapabilities,
+  writeCachedKeySelectionCapabilities,
   type QuickCardId,
   type QuickPresetOption,
 } from '../lib/key-selection'
@@ -130,9 +135,66 @@ type ApiKeyMutateDrawerProps = {
   currentRow?: ApiKey
 }
 
+function resolveDefaultWorkbenchGroup(
+  capabilities?: KeySelectionCapabilities | null
+): string {
+  if (!capabilities) return 'route-cost'
+  return (
+    capabilities.groups.find(
+      (g) => g.id === 'route-cost' && g.status === 'open'
+    )?.id ??
+    capabilities.groups.find((g) => g.status === 'open')?.id ??
+    'route-cost'
+  )
+}
+
+function pickInitialDirectSampleModel(
+  groupId: string,
+  capabilities?: KeySelectionCapabilities | null,
+  fallbackFamily: KeySelectionFamily = 'all'
+): string {
+  const directModels = getDirectModelOptions(groupId, capabilities, null)
+  if (directModels.length > 0) {
+    return directModels[0]
+  }
+  return pickSampleModel({
+    modality: 'llm',
+    family: fallbackFamily,
+    sampleModelsMap: capabilities?.sample_models,
+  })
+}
+
 function createInitialWorkbenchSelection(
-  capabilities?: KeySelectionCapabilities
+  capabilities?: KeySelectionCapabilities | null,
+  defaultGroup?: string
 ): WorkbenchSelectionState {
+  const groupId = defaultGroup ?? resolveDefaultWorkbenchGroup(capabilities)
+  const direct = isDirectCapabilityGroup(groupId, capabilities?.groups)
+  if (direct) {
+    const directModels = getDirectModelOptions(groupId, capabilities, null)
+    const firstDirectModel = directModels[0] ?? ''
+    const inferredFamily: KeySelectionFamily = firstDirectModel
+      ? inferSampleModelFamily(firstDirectModel)
+      : 'all'
+    return {
+      activeCardId: null,
+      activeOptionId: null,
+      modality: 'llm',
+      family: inferredFamily,
+      displayTier: '',
+      maxRate: '',
+      qualityGate: false,
+      sampleModel:
+        firstDirectModel ||
+        pickSampleModel({
+          modality: 'llm',
+          family: inferredFamily,
+          sampleModelsMap: capabilities?.sample_models,
+        }),
+      priceMode: true,
+      lockedLlmHint: '',
+    }
+  }
   return {
     activeCardId: null,
     activeOptionId: null,
@@ -167,29 +229,60 @@ export function ApiKeysMutateDrawer({
     null
   )
   const [selection, setSelection] = useState<WorkbenchSelectionState>(() =>
-    createInitialWorkbenchSelection()
+    createInitialWorkbenchSelection(
+      readCachedKeySelectionCapabilities() ?? DEFAULT_KEY_SELECTION_CAPABILITIES
+    )
+  )
+  const [debouncedMaxRate, setDebouncedMaxRate] = useState('')
+  const userTouchedSelectionRef = useRef(false)
+  const reconciledCapabilitiesRef = useRef<KeySelectionCapabilities | null>(
+    null
   )
   const defaultUseAutoGroup = status?.default_use_auto_group === true
 
-  // Probe BFF key-selection capabilities; gracefully fall back to native form on failure/404.
-  const { data: capabilities, isPending: capabilitiesPending } = useQuery({
+  // Probe BFF key-selection capabilities; render workbench on frame 0 with cached/default snapshot and fall back cleanly on error.
+  const {
+    data: capabilities,
+    isPending: capabilitiesPending,
+    isError: capabilitiesError,
+  } = useQuery({
     queryKey: ['key-selection-capabilities'],
-    queryFn: getKeySelectionCapabilities,
+    queryFn: async () => {
+      const caps = await getKeySelectionCapabilities()
+      writeCachedKeySelectionCapabilities(caps)
+      return caps
+    },
     enabled: open,
+    staleTime: 60_000,
     retry: false,
     meta: { errorToast: false },
   })
-  const workbenchEnabled = Boolean(capabilities?.groups?.length)
+
+  const cachedCapabilities = useMemo(
+    () => (open ? readCachedKeySelectionCapabilities() : null),
+    [open]
+  )
+
+  const effectiveCapabilities = useMemo<KeySelectionCapabilities | null>(() => {
+    if (capabilitiesError) return null
+    if (capabilities) {
+      return capabilities.groups.length > 0 ? capabilities : null
+    }
+    return cachedCapabilities ?? DEFAULT_KEY_SELECTION_CAPABILITIES
+  }, [capabilities, capabilitiesError, cachedCapabilities])
+
+  const workbenchEnabled =
+    !capabilitiesError && Boolean(effectiveCapabilities?.groups?.length)
 
   // Fetch models
   const { data: modelsData } = useQuery({
     queryKey: ['user-models'],
     queryFn: async () => requireServerSuccess(await getUserModels()),
     enabled: open,
-    staleTime: 0,
+    staleTime: 5 * 60_000,
   })
 
-  // Fetch groups
+  // Fetch groups (disabled in workbench mode to avoid redundant requests)
   const {
     data: groupsData,
     isFetched: groupsFetched,
@@ -197,7 +290,7 @@ export function ApiKeysMutateDrawer({
   } = useQuery({
     queryKey: ['user-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
-    enabled: open,
+    enabled: open && !workbenchEnabled,
     staleTime: 0,
   })
 
@@ -220,7 +313,7 @@ export function ApiKeysMutateDrawer({
   } = useQuery({
     queryKey: ['token-auto-groups'],
     queryFn: async () => requireServerSuccess(await getTokenAutoGroups()),
-    enabled: open,
+    enabled: open && !workbenchEnabled,
     staleTime: 0,
   })
 
@@ -275,20 +368,21 @@ export function ApiKeysMutateDrawer({
         getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
       )
       setSelection(createInitialWorkbenchSelection())
+      setDebouncedMaxRate('')
       setInitializedTarget(null)
+      userTouchedSelectionRef.current = false
+      reconciledCapabilitiesRef.current = null
       return
     }
-    if (capabilitiesPending) return
 
-    if (workbenchEnabled && capabilities) {
-      if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return
-      if (!isUpdate && statusLoading) return
-
+    if (workbenchEnabled && effectiveCapabilities) {
       const target =
         isUpdate && currentRow ? `wb-update:${currentRow.id}` : 'wb-create'
       if (initializedTarget === target) return
 
       if (isUpdate && currentRow) {
+        if (capabilitiesPending || !capabilities) return
+        if (!apiKeyFetched || apiKeyFetching) return
         if (apiKeyData?.success && apiKeyData.data) {
           const hydrated = hydrateSelectionState({
             group: apiKeyData.data.group ?? '',
@@ -313,6 +407,20 @@ export function ApiKeysMutateDrawer({
             maxRate: hydrated.maxRate,
             customModelsCount: defaults.model_limits.length,
           })
+          const hydratedIsDirect = hydrated.mode === 'direct'
+          const hydratedSampleModel = hydratedIsDirect
+            ? pickInitialDirectSampleModel(
+                hydrated.group,
+                capabilities,
+                hydrated.family
+              )
+            : pickSampleModel({
+                modality: hydrated.modality,
+                family: hydrated.family,
+                customModels: defaults.model_limits,
+                sampleModelsMap: capabilities.sample_models,
+              })
+          setDebouncedMaxRate(hydrated.maxRate)
           setSelection({
             activeCardId: matched?.cardId ?? null,
             activeOptionId: matched?.id ?? null,
@@ -321,37 +429,36 @@ export function ApiKeysMutateDrawer({
             displayTier: hydrated.displayTier,
             maxRate: hydrated.maxRate,
             qualityGate: hydrated.qualityGate,
-            sampleModel: pickSampleModel({
-              modality: hydrated.modality,
-              family: hydrated.family,
-              customModels: defaults.model_limits,
-              sampleModelsMap: capabilities.sample_models,
-            }),
-            priceMode: false,
+            sampleModel: hydratedSampleModel,
+            priceMode: hydratedIsDirect,
             lockedLlmHint: '',
           })
           if (defaults.model_limits.length > 0 || defaults.allow_ips) {
             setAdvancedOpen(true)
           }
+          userTouchedSelectionRef.current = false
+          reconciledCapabilitiesRef.current = capabilities
           setInitializedTarget(target)
         }
       } else {
-        const defaultGroup =
-          capabilities.groups.find(
-            (g) => g.id === 'route-cost' && g.status === 'open'
-          )?.id ??
-          capabilities.groups.find((g) => g.status === 'open')?.id ??
-          'route-cost'
+        const defaultGroup = resolveDefaultWorkbenchGroup(effectiveCapabilities)
         form.reset({
           ...getApiKeyFormDefaultValues(false),
           group: defaultGroup,
           cross_group_retry: false,
         })
-        setSelection(createInitialWorkbenchSelection(capabilities))
+        setDebouncedMaxRate('')
+        setSelection(
+          createInitialWorkbenchSelection(effectiveCapabilities, defaultGroup)
+        )
+        userTouchedSelectionRef.current = false
+        reconciledCapabilitiesRef.current = capabilities ?? null
         setInitializedTarget(target)
       }
       return
     }
+
+    if (capabilitiesPending) return
 
     if (
       !groupsFetched ||
@@ -388,6 +495,7 @@ export function ApiKeysMutateDrawer({
     capabilitiesPending,
     workbenchEnabled,
     capabilities,
+    effectiveCapabilities,
     isUpdate,
     currentRow,
     form,
@@ -406,6 +514,80 @@ export function ApiKeysMutateDrawer({
     initializedTarget,
   ])
 
+  // Smoothly reconcile defaultGroup / sampleModel when live capabilities arrive after frame-0 create init.
+  useEffect(() => {
+    if (
+      !open ||
+      isUpdate ||
+      !workbenchEnabled ||
+      !capabilities ||
+      initializedTarget !== 'wb-create'
+    ) {
+      return
+    }
+    if (reconciledCapabilitiesRef.current === capabilities) return
+    reconciledCapabilitiesRef.current = capabilities
+
+    if (userTouchedSelectionRef.current) return
+
+    const resolvedDefaultGroup = resolveDefaultWorkbenchGroup(capabilities)
+    const currentGroup = form.getValues('group')
+    if (
+      !form.formState.dirtyFields.group &&
+      currentGroup !== resolvedDefaultGroup
+    ) {
+      form.setValue('group', resolvedDefaultGroup)
+    }
+
+    const effectiveGroup = form.formState.dirtyFields.group
+      ? currentGroup || resolvedDefaultGroup
+      : resolvedDefaultGroup
+    const defaultIsDirect = isDirectCapabilityGroup(
+      effectiveGroup,
+      capabilities.groups
+    )
+
+    setSelection((prev) => {
+      const nextSampleModel = defaultIsDirect
+        ? pickInitialDirectSampleModel(
+            effectiveGroup,
+            capabilities,
+            prev.family
+          )
+        : pickSampleModel({
+            modality: prev.modality,
+            family: prev.family,
+            sampleModelsMap: capabilities.sample_models,
+          })
+      if (
+        prev.sampleModel === nextSampleModel &&
+        prev.priceMode === (defaultIsDirect ? true : prev.priceMode)
+      ) {
+        return prev
+      }
+      return {
+        ...prev,
+        sampleModel: nextSampleModel,
+        priceMode: defaultIsDirect ? true : prev.priceMode,
+      }
+    })
+  }, [open, isUpdate, workbenchEnabled, capabilities, initializedTarget, form])
+
+  // Debounce maxRate by 150ms for rate-preview requests; sync immediately on clear/close.
+  useEffect(() => {
+    if (!open || selection.maxRate === '') {
+      setDebouncedMaxRate('')
+      return
+    }
+    if (debouncedMaxRate === selection.maxRate) {
+      return
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedMaxRate(selection.maxRate)
+    }, 150)
+    return () => window.clearTimeout(timer)
+  }, [open, selection.maxRate, debouncedMaxRate])
+
   let formTarget = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
   if (workbenchEnabled) {
     formTarget =
@@ -417,8 +599,8 @@ export function ApiKeysMutateDrawer({
 
   // Correct group after groups load in native fallback mode only
   useEffect(() => {
-    if (workbenchEnabled || groups.length === 0) return
-    const currentGroup = selectedGroup
+    if (workbenchEnabled || !isFormInitialized || groups.length === 0) return
+    const currentGroup = form.getValues('group')
     if (currentGroup && !groups.some((g) => g.value === currentGroup)) {
       const fallback =
         groups.find((g) => g.value === 'default')?.value ??
@@ -431,11 +613,11 @@ export function ApiKeysMutateDrawer({
         form.setValue('cross_group_retry', false)
       }
     }
-  }, [workbenchEnabled, groups, form, selectedGroup])
+  }, [workbenchEnabled, isFormInitialized, groups, form, selectedGroup])
 
   const isDirect =
     workbenchEnabled &&
-    isDirectCapabilityGroup(selectedGroup || '', capabilities?.groups)
+    isDirectCapabilityGroup(selectedGroup || '', effectiveCapabilities?.groups)
 
   const maxRateTrimmed = selection.maxRate.trim()
   const maxRateNumeric =
@@ -448,12 +630,24 @@ export function ApiKeysMutateDrawer({
       ? t('Max rate must be greater than 0')
       : null
 
+  const debouncedMaxRateTrimmed = debouncedMaxRate.trim()
+  const debouncedMaxRateNumeric =
+    debouncedMaxRateTrimmed === ''
+      ? null
+      : Number.parseFloat(debouncedMaxRateTrimmed)
+  const debouncedMaxRateInvalid =
+    workbenchEnabled &&
+    !isDirect &&
+    debouncedMaxRateTrimmed !== '' &&
+    (!Number.isFinite(debouncedMaxRateNumeric) ||
+      (debouncedMaxRateNumeric ?? 0) <= 0)
+
   const ratePreviewPayload: RatePreviewRequest | null =
     open &&
     workbenchEnabled &&
     capabilities &&
     isFormInitialized &&
-    !maxRateError
+    !debouncedMaxRateInvalid
       ? {
           group: selectedGroup || 'route-cost',
           modality: selection.modality,
@@ -462,14 +656,14 @@ export function ApiKeysMutateDrawer({
             capabilities.tier_calibration_ready && selection.displayTier
               ? selection.displayTier
               : undefined,
-          max_rate: isDirect ? null : maxRateNumeric,
+          max_rate: isDirect ? null : debouncedMaxRateNumeric,
           quality_gate: isDirect ? false : selection.qualityGate,
           sample_model:
             selection.sampleModel ||
             pickSampleModel({
               modality: selection.modality,
               family: selection.family,
-              sampleModelsMap: capabilities?.sample_models,
+              sampleModelsMap: capabilities.sample_models,
             }),
           include_price_quote: true,
         }
@@ -492,6 +686,50 @@ export function ApiKeysMutateDrawer({
     placeholderData: (previousData) => previousData,
     meta: { errorToast: false },
   })
+
+  const activeDirectModels = useMemo(
+    () =>
+      isDirect
+        ? getDirectModelOptions(
+            selectedGroup || '',
+            effectiveCapabilities,
+            ratePreviewData
+          )
+        : [],
+    [isDirect, selectedGroup, effectiveCapabilities, ratePreviewData]
+  )
+
+  // Auto-select the first real direct model when direct model metadata arrives while in direct mode.
+  useEffect(() => {
+    if (!open || !isDirect || activeDirectModels.length === 0) return
+    if (
+      !selection.sampleModel ||
+      !activeDirectModels.includes(selection.sampleModel)
+    ) {
+      const firstDirectModel = activeDirectModels[0]
+      if (firstDirectModel) {
+        setSelection((prev) =>
+          prev.sampleModel === firstDirectModel
+            ? prev
+            : { ...prev, sampleModel: firstDirectModel }
+        )
+      }
+    }
+  }, [open, isDirect, activeDirectModels, selection.sampleModel])
+
+  let effectiveRatePreview = ratePreviewData
+  if (ratePreviewFetching && ratePreviewData) {
+    const previewDirectGroup = ratePreviewData.direct_channel_preview?.group
+    const isMismatchedDirect =
+      isDirect &&
+      (!ratePreviewData.direct_channel_preview ||
+        (Boolean(previewDirectGroup) && previewDirectGroup !== selectedGroup))
+    const isMismatchedRouted =
+      !isDirect && Boolean(ratePreviewData.direct_channel_preview)
+    if (isMismatchedDirect || isMismatchedRouted) {
+      effectiveRatePreview = undefined
+    }
+  }
 
   const syncPresetForNext = useCallback(
     (
@@ -519,35 +757,62 @@ export function ApiKeysMutateDrawer({
     (option: QuickPresetOption) => {
       if (
         option.requiresTierCalibration &&
-        !capabilities?.tier_calibration_ready
+        !effectiveCapabilities?.tier_calibration_ready
       ) {
         return
       }
+      userTouchedSelectionRef.current = true
+      const wasDirect = isDirectCapabilityGroup(
+        form.getValues('group') || '',
+        effectiveCapabilities?.groups
+      )
+      const nextIsDirect =
+        option.mode === 'direct' ||
+        isDirectCapabilityGroup(option.group, effectiveCapabilities?.groups)
       form.setValue('group', option.group, { shouldDirty: true })
       form.setValue('cross_group_retry', false)
       form.setValue('model_limits', [], { shouldDirty: true })
-      setSelection((prev) => ({
-        ...prev,
-        activeCardId: option.cardId,
-        activeOptionId: option.id,
-        modality: option.modality,
-        family: option.family,
-        displayTier: option.displayTier,
-        qualityGate: option.qualityGate,
-        maxRate: option.maxRate == null ? '' : String(option.maxRate),
-        sampleModel: pickSampleModel({
+      const nextMaxRate = option.maxRate == null ? '' : String(option.maxRate)
+      setDebouncedMaxRate(nextMaxRate)
+      const nextSampleModel = nextIsDirect
+        ? pickInitialDirectSampleModel(
+            option.group,
+            effectiveCapabilities,
+            option.family
+          )
+        : pickSampleModel({
+            modality: option.modality,
+            family: option.family,
+            sampleModelsMap: effectiveCapabilities?.sample_models,
+          })
+      setSelection((prev) => {
+        let nextPriceMode = prev.priceMode
+        if (nextIsDirect) {
+          nextPriceMode = true
+        } else if (wasDirect) {
+          nextPriceMode = false
+        }
+        return {
+          ...prev,
+          activeCardId: option.cardId,
+          activeOptionId: option.id,
           modality: option.modality,
           family: option.family,
-          sampleModelsMap: capabilities?.sample_models,
-        }),
-        lockedLlmHint: '',
-      }))
+          displayTier: option.displayTier,
+          qualityGate: option.qualityGate,
+          maxRate: nextMaxRate,
+          sampleModel: nextSampleModel,
+          priceMode: nextPriceMode,
+          lockedLlmHint: '',
+        }
+      })
     },
-    [capabilities, form]
+    [effectiveCapabilities, form]
   )
 
   const handleSelectCard = useCallback(
     (cardId: QuickCardId) => {
+      userTouchedSelectionRef.current = true
       if (cardId === 'dsh') {
         const dshOption = QUICK_PRESET_OPTIONS.find(
           (opt) => opt.id === 'dsh-deepseek'
@@ -566,6 +831,7 @@ export function ApiKeysMutateDrawer({
   )
 
   const handleEnterExpert = useCallback(() => {
+    userTouchedSelectionRef.current = true
     setSelection((prev) => ({
       ...prev,
       activeCardId: null,
@@ -575,9 +841,14 @@ export function ApiKeysMutateDrawer({
 
   const handleSelectStrategyGroup = useCallback(
     (groupId: string, qualityGate = false) => {
+      userTouchedSelectionRef.current = true
+      const wasDirect = isDirectCapabilityGroup(
+        form.getValues('group') || '',
+        effectiveCapabilities?.groups
+      )
       const nextIsDirect = isDirectCapabilityGroup(
         groupId,
-        capabilities?.groups
+        effectiveCapabilities?.groups
       )
       form.setValue('group', groupId, { shouldDirty: true })
       form.setValue('cross_group_retry', false)
@@ -586,27 +857,45 @@ export function ApiKeysMutateDrawer({
         const dshPreset = QUICK_PRESET_OPTIONS.find(
           (opt) => opt.group === groupId
         )
+        const directModels = getDirectModelOptions(
+          groupId,
+          effectiveCapabilities,
+          null
+        )
+        const firstDirectModel = directModels[0] ?? ''
+        const inferredFamily: KeySelectionFamily = firstDirectModel
+          ? inferSampleModelFamily(firstDirectModel)
+          : 'all'
+        const nextSampleModel =
+          firstDirectModel ||
+          pickSampleModel({
+            modality: 'llm',
+            family: inferredFamily,
+            sampleModelsMap: effectiveCapabilities?.sample_models,
+          })
+        setDebouncedMaxRate('')
         setSelection((prev) => ({
           ...prev,
           activeCardId: dshPreset?.cardId ?? null,
           activeOptionId: dshPreset?.id ?? null,
           modality: 'llm',
-          family: 'deepseek',
+          family: inferredFamily,
           displayTier: '',
           maxRate: '',
           qualityGate: false,
+          priceMode: true,
           lockedLlmHint: '',
-          sampleModel: pickSampleModel({
-            modality: 'llm',
-            family: 'deepseek',
-            sampleModelsMap: capabilities?.sample_models,
-          }),
+          sampleModel: nextSampleModel,
         }))
         return
       }
 
       setSelection((prev) => {
-        const next = { ...prev, qualityGate }
+        const next = {
+          ...prev,
+          qualityGate,
+          priceMode: wasDirect ? false : prev.priceMode,
+        }
         const matched = syncPresetForNext(groupId, next)
         return {
           ...next,
@@ -615,11 +904,12 @@ export function ApiKeysMutateDrawer({
         }
       })
     },
-    [capabilities, form, syncPresetForNext]
+    [effectiveCapabilities, form, syncPresetForNext]
   )
 
   const handleToggleQualityGate = useCallback(
     (checked: boolean) => {
+      userTouchedSelectionRef.current = true
       const group = form.getValues('group') || 'route-cost'
       setSelection((prev) => {
         const next = { ...prev, qualityGate: checked }
@@ -636,6 +926,7 @@ export function ApiKeysMutateDrawer({
 
   const handleSelectModality = useCallback(
     (modality: KeySelectionModality) => {
+      userTouchedSelectionRef.current = true
       const group = form.getValues('group') || 'route-cost'
       setSelection((prev) => {
         const next = {
@@ -647,7 +938,7 @@ export function ApiKeysMutateDrawer({
           sampleModel: pickSampleModel({
             modality,
             family: 'all',
-            sampleModelsMap: capabilities?.sample_models,
+            sampleModelsMap: effectiveCapabilities?.sample_models,
           }),
         }
         const matched = syncPresetForNext(group, next)
@@ -658,11 +949,12 @@ export function ApiKeysMutateDrawer({
         }
       })
     },
-    [capabilities, form, syncPresetForNext]
+    [effectiveCapabilities, form, syncPresetForNext]
   )
 
   const handleSelectFamily = useCallback(
     (family: KeySelectionFamily) => {
+      userTouchedSelectionRef.current = true
       const group = form.getValues('group') || 'route-cost'
       setSelection((prev) => {
         const keepTier = isValidDisplayTier(
@@ -679,7 +971,7 @@ export function ApiKeysMutateDrawer({
           sampleModel: pickSampleModel({
             modality: prev.modality,
             family,
-            sampleModelsMap: capabilities?.sample_models,
+            sampleModelsMap: effectiveCapabilities?.sample_models,
           }),
         }
         const matched = syncPresetForNext(group, next)
@@ -690,11 +982,12 @@ export function ApiKeysMutateDrawer({
         }
       })
     },
-    [capabilities, form, syncPresetForNext]
+    [effectiveCapabilities, form, syncPresetForNext]
   )
 
   const handleSelectDisplayTier = useCallback(
     (displayTier: string) => {
+      userTouchedSelectionRef.current = true
       const group = form.getValues('group') || 'route-cost'
       setSelection((prev) => {
         const shouldLockLlm = Boolean(displayTier) && prev.modality === 'all'
@@ -726,7 +1019,11 @@ export function ApiKeysMutateDrawer({
 
   const handleChangeMaxRate = useCallback(
     (maxRate: string) => {
+      userTouchedSelectionRef.current = true
       const group = form.getValues('group') || 'route-cost'
+      if (maxRate === '') {
+        setDebouncedMaxRate('')
+      }
       setSelection((prev) => {
         const next = { ...prev, maxRate }
         const matched = syncPresetForNext(group, next)
@@ -741,11 +1038,12 @@ export function ApiKeysMutateDrawer({
   )
 
   const handleClearMaxRate = useCallback(() => {
+    setDebouncedMaxRate('')
     handleChangeMaxRate('')
   }, [handleChangeMaxRate])
 
   const onSubmit = async (data: ApiKeyFormValues) => {
-    if (workbenchEnabled && capabilities && maxRateError) {
+    if (workbenchEnabled && effectiveCapabilities && maxRateError) {
       toast.error(maxRateError)
       return
     }
@@ -754,9 +1052,12 @@ export function ApiKeysMutateDrawer({
     try {
       const basePayload = transformFormDataToPayload(data)
 
-      if (workbenchEnabled && capabilities) {
+      if (workbenchEnabled && effectiveCapabilities) {
         const groupId = data.group || 'route-cost'
-        const mode = isDirectCapabilityGroup(groupId, capabilities.groups)
+        const mode = isDirectCapabilityGroup(
+          groupId,
+          effectiveCapabilities.groups
+        )
           ? 'direct'
           : 'routed'
         const scope = buildSelectionScopePayload({
@@ -767,7 +1068,7 @@ export function ApiKeysMutateDrawer({
           displayTier: selection.displayTier,
           maxRate: selection.maxRate,
           qualityGate: selection.qualityGate,
-          tierCalibrationReady: capabilities.tier_calibration_ready,
+          tierCalibrationReady: effectiveCapabilities.tier_calibration_ready,
         })
         const effectiveModelLimits = mode === 'direct' ? [] : data.model_limits
         const trimmedName = data.name.trim()
@@ -786,6 +1087,7 @@ export function ApiKeysMutateDrawer({
             trimmedName ||
             generateAutoKeyName({
               group: groupId,
+              mode,
               modality: selection.modality,
               family: selection.family,
               displayTier: scope.display_tier ?? '',
@@ -818,6 +1120,7 @@ export function ApiKeysMutateDrawer({
             } else {
               itemName = generateAutoKeyName({
                 group: groupId,
+                mode,
                 modality: selection.modality,
                 family: selection.family,
                 displayTier: scope.display_tier ?? '',
@@ -978,10 +1281,10 @@ export function ApiKeysMutateDrawer({
                 : sideDrawerFormClassName('gap-5')
             }
           >
-            {workbenchEnabled && capabilities ? (
+            {workbenchEnabled && effectiveCapabilities ? (
               <KeySelectionWorkbench
                 form={form}
-                capabilities={capabilities}
+                capabilities={effectiveCapabilities}
                 selection={selection}
                 isDirect={isDirect}
                 isUpdate={isUpdate}
@@ -998,18 +1301,23 @@ export function ApiKeysMutateDrawer({
                 onSelectDisplayTier={handleSelectDisplayTier}
                 onChangeMaxRate={handleChangeMaxRate}
                 onClearMaxRate={handleClearMaxRate}
-                onSampleModelChange={(sampleModel) =>
+                onSampleModelChange={(sampleModel) => {
+                  userTouchedSelectionRef.current = true
                   setSelection((prev) => ({ ...prev, sampleModel }))
-                }
-                onTogglePriceMode={() =>
+                }}
+                onTogglePriceMode={() => {
+                  userTouchedSelectionRef.current = true
                   setSelection((prev) => ({
                     ...prev,
                     priceMode: !prev.priceMode,
                   }))
-                }
+                }}
                 onSetExpiry={handleSetExpiry}
-                preview={ratePreviewData}
-                isPreviewLoading={ratePreviewFetching}
+                preview={effectiveRatePreview}
+                isPreviewLoading={
+                  ratePreviewFetching ||
+                  (workbenchEnabled && !capabilities && !capabilitiesError)
+                }
                 isPreviewError={ratePreviewError}
                 quotaLabel={quotaLabel}
                 quotaPlaceholder={quotaPlaceholder}

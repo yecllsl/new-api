@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type {
+  DirectChannelPreview,
   KeySelectionCapabilities,
   KeySelectionClipReason,
   KeySelectionFamily,
@@ -255,6 +256,83 @@ export const DEFAULT_SAMPLE_MODELS: Readonly<Record<string, string>> = {
   'other:other': 'omni-moderation-latest',
   'other:all': 'omni-moderation-latest',
   'all:all': 'gpt-5.4',
+}
+
+export const KEY_SELECTION_CAPABILITIES_STORAGE_KEY =
+  'zz:key-selection:capabilities:v1'
+
+export const DEFAULT_KEY_SELECTION_CAPABILITIES: KeySelectionCapabilities = {
+  groups: [
+    { id: 'route-cost', label: '经济', mode: 'routed', status: 'open' },
+    {
+      id: 'route-cache',
+      label: '长任务',
+      mode: 'routed',
+      status: 'coming_soon',
+    },
+    { id: 'route-fast', label: '极速', mode: 'routed', status: 'coming_soon' },
+    { id: 'baidu', label: '百度直连', mode: 'direct', status: 'open' },
+  ],
+  tier_calibration_ready: false,
+  tier_calibration_notice: '分类准确率待校准',
+  default_markup: 1.0,
+  sample_models: { ...DEFAULT_SAMPLE_MODELS },
+  official_prices_ready: true,
+  direct_models: {},
+}
+
+function isValidCachedCapabilities(
+  value: unknown
+): value is KeySelectionCapabilities {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  if (
+    !Array.isArray(record.groups) ||
+    record.groups.length === 0 ||
+    typeof record.tier_calibration_ready !== 'boolean'
+  ) {
+    return false
+  }
+  return record.groups.every(
+    (item) =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof (item as Record<string, unknown>).id === 'string' &&
+      typeof (item as Record<string, unknown>).label === 'string' &&
+      ((item as Record<string, unknown>).mode === 'routed' ||
+        (item as Record<string, unknown>).mode === 'direct') &&
+      ((item as Record<string, unknown>).status === 'open' ||
+        (item as Record<string, unknown>).status === 'coming_soon')
+  )
+}
+
+export function readCachedKeySelectionCapabilities(): KeySelectionCapabilities | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null
+    const raw = window.localStorage.getItem(
+      KEY_SELECTION_CAPABILITIES_STORAGE_KEY
+    )
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    return isValidCachedCapabilities(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function writeCachedKeySelectionCapabilities(
+  caps: KeySelectionCapabilities
+): void {
+  if (!isValidCachedCapabilities(caps)) return
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return
+    window.localStorage.setItem(
+      KEY_SELECTION_CAPABILITIES_STORAGE_KEY,
+      JSON.stringify(caps)
+    )
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
 }
 
 // ============================================================================
@@ -504,6 +582,61 @@ export function isDirectCapabilityGroup(
   return group === 'baidu'
 }
 
+export function getDirectModelOptions(
+  group: string,
+  capabilities?: KeySelectionCapabilities | null,
+  preview?: RatePreviewResponse | null
+): string[] {
+  if (!group) return []
+  const result: string[] = []
+  const seen = new Set<string>()
+  const pushUnique = (model: string | undefined) => {
+    const trimmed = model?.trim()
+    if (!trimmed || seen.has(trimmed)) return
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+
+  const directPreview = preview?.direct_channel_preview
+  const previewMatchesGroup =
+    !directPreview?.group || directPreview.group === group
+  if (previewMatchesGroup && Array.isArray(directPreview?.models)) {
+    for (const model of directPreview.models) {
+      pushUnique(model)
+    }
+  }
+
+  const capabilityModels = capabilities?.direct_models?.[group]
+  if (Array.isArray(capabilityModels)) {
+    for (const model of capabilityModels) {
+      pushUnique(model)
+    }
+  }
+
+  return result
+}
+
+export function hasValidDirectManualPrice(
+  directPreview: DirectChannelPreview | null | undefined
+): boolean {
+  if (!directPreview) return false
+  if (directPreview.quota_type === 1) {
+    return (
+      typeof directPreview.per_request_usd === 'number' &&
+      Number.isFinite(directPreview.per_request_usd) &&
+      directPreview.per_request_usd > 0
+    )
+  }
+  return (
+    typeof directPreview.input_usd_per_1m === 'number' &&
+    Number.isFinite(directPreview.input_usd_per_1m) &&
+    directPreview.input_usd_per_1m > 0 &&
+    typeof directPreview.output_usd_per_1m === 'number' &&
+    Number.isFinite(directPreview.output_usd_per_1m) &&
+    directPreview.output_usd_per_1m >= 0
+  )
+}
+
 export function pickSampleModel(params: {
   modality: KeySelectionModality
   family: KeySelectionFamily
@@ -612,11 +745,7 @@ export function inferSampleModelFamily(model: string): KeySelectionFamily {
     return 'gemini'
   }
   if (norm === 'grok' || norm.startsWith('grok-')) return 'grok'
-  if (
-    norm === 'glm' ||
-    norm.startsWith('glm-') ||
-    norm.startsWith('cogview')
-  ) {
+  if (norm === 'glm' || norm.startsWith('glm-') || norm.startsWith('cogview')) {
     return 'glm'
   }
   if (norm === 'deepseek' || norm.startsWith('deepseek-')) return 'deepseek'
@@ -627,11 +756,7 @@ export function inferSampleModelFamily(model: string): KeySelectionFamily {
   ) {
     return 'kimi'
   }
-  if (
-    norm === 'qwen' ||
-    norm.startsWith('qwen') ||
-    norm.startsWith('wan2')
-  ) {
+  if (norm === 'qwen' || norm.startsWith('qwen') || norm.startsWith('wan2')) {
     return 'qwen'
   }
   return 'other'
@@ -658,7 +783,9 @@ function _sampleModelSortScore(model: string): number {
   const low = _stripModelForClassification(model)
   let score = 0
   if (/-202\d{1}-/.test(low) || /-\d{4,}$/.test(low)) score += 100
-  if (/-(?:compact|all|preview|thinking|high|low|medium)$/.test(low)) score += 40
+  if (/-(?:compact|all|preview|thinking|high|low|medium)$/.test(low)) {
+    score += 40
+  }
   if (low.includes('*')) score += 200
   const famRank = _FLAGSHIP_MODEL_PATTERNS.findIndex((re) => re.test(low))
   score += famRank >= 0 ? famRank : 50
@@ -694,8 +821,7 @@ export function getSampleModelOptions(params: {
     const [kMod, kFam] = key.split(':')
     const matchesMod =
       params.modality === 'all' || kMod === params.modality || kMod === 'all'
-    const matchesFam =
-      params.family === 'all' || kFam === params.family
+    const matchesFam = params.family === 'all' || kFam === params.family
     if (matchesMod && matchesFam) {
       pushUnique(model)
     }
@@ -712,7 +838,10 @@ export function getSampleModelOptions(params: {
     ) {
       continue
     }
-    if (params.family !== 'all' && inferSampleModelFamily(m) !== params.family) {
+    if (
+      params.family !== 'all' &&
+      inferSampleModelFamily(m) !== params.family
+    ) {
       continue
     }
     if (m.toLowerCase().endsWith('-mock')) {
@@ -736,14 +865,16 @@ export function getSampleModelOptions(params: {
     pushUnique(m)
   }
 
-  if (matchedLiveNonMock.length + matchedLiveMock.length === 0 || result.length < 6) {
+  if (
+    matchedLiveNonMock.length + matchedLiveMock.length === 0 ||
+    result.length < 6
+  ) {
     for (const [key, model] of Object.entries(DEFAULT_SAMPLE_MODELS)) {
       if (result.length >= MAX_OPTIONS) break
       const [kMod, kFam] = key.split(':')
       const matchesMod =
         params.modality === 'all' || kMod === params.modality || kMod === 'all'
-      const matchesFam =
-        params.family === 'all' || kFam === params.family
+      const matchesFam = params.family === 'all' || kFam === params.family
       if (matchesMod && matchesFam) {
         pushUnique(model)
       }
@@ -843,9 +974,7 @@ function formatUsdBoundPair(low: number, high: number): string {
   }
   const lowNum = formatCreditPriceNumber(low)
   const highNum = formatCreditPriceNumber(high)
-  return lowNum === highNum
-    ? `${lowNum} 积分`
-    : `${lowNum} – ${highNum} 积分`
+  return lowNum === highNum ? `${lowNum} 积分` : `${lowNum} – ${highNum} 积分`
 }
 
 export function convertOfficialPriceRange(
@@ -945,6 +1074,7 @@ function normalizeShortCode(suffix?: string): string {
  */
 export function generateAutoKeyName(params: {
   group: string
+  mode?: KeySelectionMode
   modality?: KeySelectionModality
   family?: KeySelectionFamily
   displayTier?: string
@@ -965,6 +1095,10 @@ export function generateAutoKeyName(params: {
 
   if (params.group === 'baidu') {
     return `dsh-deepseek-${code}`
+  }
+
+  if (params.mode === 'direct') {
+    return `${sanitizeSegment(params.group, 'direct')}-direct-${code}`
   }
 
   const family = params.family ?? 'all'
@@ -1036,7 +1170,7 @@ export function buildSelectionScopePayload(params: {
     return {
       mode: 'direct',
       modality: params.modality === 'all' ? 'llm' : params.modality,
-      family: params.family === 'all' ? 'deepseek' : params.family,
+      family: params.family,
       display_tier: '',
       max_rate: null,
       quality_gate: false,
@@ -1096,11 +1230,17 @@ export function hydrateSelectionState(params: {
   )
 
   if (isDirect || params.selectionScope?.mode === 'direct') {
+    const directModality = params.selectionScope?.modality
+      ? normalizeModality(params.selectionScope.modality)
+      : 'llm'
+    const directFamily = params.selectionScope?.family
+      ? normalizeFamily(params.selectionScope.family)
+      : 'all'
     return {
       group: effectiveGroup,
       mode: 'direct',
-      modality: 'llm',
-      family: 'deepseek',
+      modality: directModality === 'all' ? 'llm' : directModality,
+      family: directFamily,
       displayTier: '',
       maxRate: '',
       qualityGate: false,
