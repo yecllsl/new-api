@@ -468,6 +468,9 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	if _, ok := billingEventStatuses[status]; !ok {
 		return nil, fmt.Errorf("unsupported status %q", status)
 	}
+	if status == "partial" && costFinalized {
+		return nil, errors.New("contradictory billing evidence: status \"partial\" cannot have cost_finalized=true")
+	}
 
 	var usageMap map[string]any
 	if err := common.Unmarshal(rawFields["usage"], &usageMap); err != nil || usageMap == nil {

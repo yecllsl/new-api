@@ -326,13 +326,14 @@ func Settle1RFullUpstreamCost(
 
 	// Case C: client disconnected after <= 1s grace without finalized positive-cost evidence -> disconnect_partial floor
 	if disconnected {
-		floorQuota := fallbackFloorQuota
+		heldQuota := heldPreConsumedQuota(relayInfo)
+		floorQuota := clampFallbackFloorQuota(fallbackFloorQuota, heldQuota)
 		if floorQuota <= 0 {
 			if ev != nil && ev.CostFinalized && ev.CostDecimal.IsZero() {
 				floorQuota = 0
 			} else if billingUsage != nil && (billingUsage.PromptTokens+billingUsage.CompletionTokens) > 0 {
-				if held := heldPreConsumedQuota(relayInfo); held > 0 {
-					floorQuota = held
+				if heldQuota > 0 {
+					floorQuota = heldQuota
 				} else {
 					floorQuota = 1
 				}

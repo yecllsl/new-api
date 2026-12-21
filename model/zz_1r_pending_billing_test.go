@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"os"
 	"strings"
 	"testing"
 
@@ -420,4 +421,257 @@ func TestPendingBillingDirtyCacheResync_ConvergesAfterRedisRecovery(t *testing.T
 	tcFinal, err := GetTokenByKey(token.Key, true)
 	require.NoError(t, err)
 	assert.Equal(t, 94000, tcFinal.RemainQuota)
+}
+
+func TestPendingBilling_LivePG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("ZZ_LIVE_PG_DSN"))
+	if dsn == "" {
+		t.Skip("ZZ_LIVE_PG_DSN not set; skipping live PostgreSQL integration test")
+	}
+
+	pgDB, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	pgSQLDB, err := pgDB.DB()
+	require.NoError(t, err)
+
+	var pgVersion string
+	require.NoError(t, pgDB.Raw("SELECT version()").Scan(&pgVersion).Error)
+	t.Logf("Connected live PostgreSQL: %s", pgVersion)
+
+	prevDB, prevLogDB := DB, LOG_DB
+	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	prevRedis := common.RedisEnabled
+	prevBatch := common.BatchUpdateEnabled
+	prevQuotaPerUnit := common.QuotaPerUnit
+
+	DB = pgDB
+	LOG_DB = pgDB
+	common.SetDatabaseTypes(common.DatabaseTypePostgreSQL, common.DatabaseTypePostgreSQL)
+	common.RedisEnabled = false
+	common.BatchUpdateEnabled = false
+	common.QuotaPerUnit = 500000
+	initCol()
+
+	pendingSettlementMigrateMu.Lock()
+	prevEnsured := ensuredSettlementSQLDB
+	ensuredSettlementSQLDB = nil
+	pendingSettlementMigrateMu.Unlock()
+
+	t.Cleanup(func() {
+		pendingSettlementMigrateMu.Lock()
+		ensuredSettlementSQLDB = prevEnsured
+		pendingSettlementMigrateMu.Unlock()
+		DB = prevDB
+		LOG_DB = prevLogDB
+		common.SetDatabaseTypes(prevMainType, prevLogType)
+		common.RedisEnabled = prevRedis
+		common.BatchUpdateEnabled = prevBatch
+		common.QuotaPerUnit = prevQuotaPerUnit
+		initCol()
+		_ = pgSQLDB.Close()
+	})
+
+	require.NoError(t, pgDB.AutoMigrate(&User{}, &Token{}, &Channel{}, &Log{}, &TopUp{}, &QuotaData{}, &UserSubscription{}))
+
+	// 1. EnsurePendingBillingSettlementTable fresh creation + repeat startup idempotency + PG schema/PK/index check.
+	require.NoError(t, EnsurePendingBillingSettlementTable())
+	pendingSettlementMigrateMu.Lock()
+	ensuredSettlementSQLDB = nil
+	pendingSettlementMigrateMu.Unlock()
+	require.NoError(t, EnsurePendingBillingSettlementTable())
+	// Also verify direct GORM AutoMigrate repeat idempotency on PG.
+	require.NoError(t, pgDB.AutoMigrate(&PendingBillingSettlement{}))
+	assert.True(t, pgDB.Migrator().HasTable(&PendingBillingSettlement{}))
+
+	var pkColumns []string
+	require.NoError(t, pgDB.Raw(`
+		SELECT kcu.column_name
+		FROM information_schema.table_constraints tc
+		JOIN information_schema.key_column_usage kcu
+		  ON tc.constraint_name = kcu.constraint_name
+		 AND tc.table_schema = kcu.table_schema
+		WHERE tc.table_name = 'zz_pending_billing_settlements'
+		  AND tc.constraint_type = 'PRIMARY KEY'
+	`).Scan(&pkColumns).Error)
+	assert.Equal(t, []string{"request_id"}, pkColumns)
+
+	var indexNames []string
+	require.NoError(t, pgDB.Raw(`
+		SELECT indexname
+		FROM pg_indexes
+		WHERE tablename = 'zz_pending_billing_settlements'
+	`).Scan(&indexNames).Error)
+	assert.Contains(t, indexNames, "idx_zz_pbs_created_at")
+
+	var colNames []string
+	require.NoError(t, pgDB.Raw(`
+		SELECT column_name
+		FROM information_schema.columns
+		WHERE table_name = 'zz_pending_billing_settlements'
+	`).Scan(&colNames).Error)
+	for _, wantCol := range []string{"request_id", "claim_token", "event_id", "attempt_id", "user_id", "token_id", "channel_id", "settled_quota", "delta", "created_at_unix"} {
+		assert.Contains(t, colNames, wantCol)
+	}
+	t.Logf("PG schema verified: pk=%v indexes=%v columns=%d", pkColumns, indexNames, len(colNames))
+
+	// Seed user, token, channel on live PG.
+	user := User{Username: "pg_live_user", AffCode: "aff_pg_live", Quota: 92000, UsedQuota: 8000, Status: common.UserStatusEnabled}
+	require.NoError(t, pgDB.Create(&user).Error)
+	token := Token{UserId: user.Id, Key: "sk_pg_live_key", Name: "pg_tok", RemainQuota: 92000, UsedQuota: 8000, Status: common.TokenStatusEnabled}
+	require.NoError(t, pgDB.Create(&token).Error)
+	ch := Channel{Name: "pg_live_ch", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: 8000}
+	require.NoError(t, pgDB.Create(&ch).Error)
+
+	// 2. ApplyPendingBillingQuotaDeltaTxWithReceipt: commit + duplicate ON CONFLICT/FOR UPDATE + rollback on error.
+	res1, err := ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "pg-req-commit-1",
+		EventID:      "pg-evt-1",
+		AttemptID:    "att-1",
+		SettledQuota: 11000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        3000,
+	})
+	require.NoError(t, err)
+	assert.False(t, res1.AlreadySettled)
+	assert.Equal(t, 11000, res1.SettledQuota)
+
+	var gotUser User
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 89000, gotUser.Quota)
+	assert.Equal(t, 11000, gotUser.UsedQuota)
+	var gotToken Token
+	require.NoError(t, pgDB.First(&gotToken, token.Id).Error)
+	assert.Equal(t, 89000, gotToken.RemainQuota)
+	assert.Equal(t, 11000, gotToken.UsedQuota)
+	var gotCh Channel
+	require.NoError(t, pgDB.First(&gotCh, ch.Id).Error)
+	assert.Equal(t, int64(11000), gotCh.UsedQuota)
+
+	// Duplicate receipt conflict with different delta MUST short-circuit (AlreadySettled=true, zero mutation).
+	resDup, err := ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "pg-req-commit-1",
+		EventID:      "pg-evt-1-dup",
+		AttemptID:    "att-2",
+		SettledQuota: 2000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        -6000,
+	})
+	require.NoError(t, err)
+	assert.True(t, resDup.AlreadySettled)
+	assert.Equal(t, 11000, resDup.SettledQuota)
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 89000, gotUser.Quota)
+
+	// Rollback on error: inject a PG BEFORE UPDATE trigger on tokens -> both quota and receipt MUST roll back.
+	require.NoError(t, pgDB.Exec(`
+		CREATE OR REPLACE FUNCTION zz_fail_token_update() RETURNS trigger AS $$
+		BEGIN
+			RAISE EXCEPTION 'injected pg token update failure';
+		END;
+		$$ LANGUAGE plpgsql;
+	`).Error)
+	require.NoError(t, pgDB.Exec(`CREATE TRIGGER zz_trg_fail_token BEFORE UPDATE ON tokens FOR EACH ROW EXECUTE FUNCTION zz_fail_token_update();`).Error)
+
+	_, err = ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "pg-req-rollback-1",
+		EventID:      "pg-evt-rb",
+		AttemptID:    "att-1",
+		SettledQuota: 13000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        2000,
+	})
+	require.Error(t, err)
+	require.NoError(t, pgDB.Exec(`DROP TRIGGER zz_trg_fail_token ON tokens;`).Error)
+	require.NoError(t, pgDB.Exec(`DROP FUNCTION zz_fail_token_update();`).Error)
+
+	_, found, err := GetPendingBillingSettlement("pg-req-rollback-1")
+	require.NoError(t, err)
+	assert.False(t, found, "rolled-back PG tx must not leave receipt row")
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 89000, gotUser.Quota)
+
+	// Retry after trigger removal succeeds cleanly.
+	resRetry, err := ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "pg-req-rollback-1",
+		EventID:      "pg-evt-rb",
+		AttemptID:    "att-1",
+		SettledQuota: 13000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        2000,
+	})
+	require.NoError(t, err)
+	assert.False(t, resRetry.AlreadySettled)
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000, gotUser.Quota)
+
+	// 3. MergeAndUpdatePendingConsumeLogByRequestID initial update + identical-value idempotent retry on PG.
+	logReqID := "pg-req-log-merge-1"
+	require.NoError(t, pgDB.Create(&Log{
+		UserId:    user.Id,
+		RequestId: logReqID,
+		Type:      LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	mergeFields := map[string]any{
+		"billing_status":       "settled",
+		"billing_price_source": "provider_reported",
+		"final_model_id":       "dep-pg-01",
+	}
+	require.NoError(t, MergeAndUpdatePendingConsumeLogByRequestID(logReqID, 11000, mergeFields))
+	// Identical-value retry succeeds with 0 errors.
+	require.NoError(t, MergeAndUpdatePendingConsumeLogByRequestID(logReqID, 11000, mergeFields))
+	var gotLog Log
+	require.NoError(t, pgDB.Where("request_id = ? AND type = ?", logReqID, LogTypeConsume).First(&gotLog).Error)
+	assert.Equal(t, 11000, gotLog.Quota)
+	assert.Contains(t, gotLog.Other, `"settled"`)
+	assert.ErrorIs(t, MergeAndUpdatePendingConsumeLogByRequestID("pg-req-log-missing", 1000, mergeFields), gorm.ErrRecordNotFound)
+
+	// 4. RechargeEpayWithMoney on live PG: money-mismatch rejection + exact-money commit + idempotent replay.
+	epayOrder := TopUp{
+		UserId:          user.Id,
+		Amount:          5,
+		Money:           50.00,
+		TradeNo:         "PG-EPAY-LIVE-001",
+		PaymentMethod:   "alipay",
+		PaymentProvider: PaymentProviderEpay,
+		CreateTime:      common.GetTimestamp(),
+		Status:          common.TopUpStatusPending,
+	}
+	require.NoError(t, pgDB.Create(&epayOrder).Error)
+
+	for _, badMoney := range []string{"0.01", "49.99", "50.01", "", "abc", "-50.00", "49.995"} {
+		alreadyDone, epayErr := RechargeEpayWithMoney(epayOrder.TradeNo, "alipay", badMoney, "127.0.0.1")
+		require.ErrorIs(t, epayErr, ErrTopUpAmountMismatch)
+		assert.False(t, alreadyDone)
+	}
+	var gotOrder TopUp
+	require.NoError(t, pgDB.Where("trade_no = ?", epayOrder.TradeNo).First(&gotOrder).Error)
+	assert.Equal(t, common.TopUpStatusPending, gotOrder.Status)
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000, gotUser.Quota)
+
+	alreadyDone, err := RechargeEpayWithMoney(epayOrder.TradeNo, "alipay", "50.00", "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	require.NoError(t, pgDB.Where("trade_no = ?", epayOrder.TradeNo).First(&gotOrder).Error)
+	assert.Equal(t, common.TopUpStatusSuccess, gotOrder.Status)
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000+5*500000, gotUser.Quota)
+
+	alreadyDone, err = RechargeEpayWithMoney(epayOrder.TradeNo, "alipay", "50", "127.0.0.1")
+	require.NoError(t, err)
+	assert.True(t, alreadyDone)
+	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000+5*500000, gotUser.Quota)
 }

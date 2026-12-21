@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -928,4 +930,211 @@ func TestPendingBilling_RedisOutageThenRecovery_CompensatorResyncsStaleQuotaCach
 	tcAfter, err := model.GetTokenByKey(token.Key, true)
 	require.NoError(t, err)
 	assert.Equal(t, initialQuota-actualQuota, tcAfter.RemainQuota)
+}
+
+func TestNA3_ValidateEvidenceRejectsPartialFinalized(t *testing.T) {
+	db, _, rdb := setup1RTestDBAndRedis(t)
+	ctx := context.Background()
+
+	// 1. Direct contract validation: contradictory status="partial" && cost_finalized=true MUST fail closed.
+	contradictory := makeValidEvidenceJSON("req-na3-partial-final", map[string]any{
+		"status":         "partial",
+		"cost_finalized": true,
+		"cost_amount":    "0.01",
+	})
+	ev, err := ValidateBillingEvidence(contradictory, "req-na3-partial-final")
+	require.Error(t, err)
+	assert.Nil(t, ev)
+	assert.Contains(t, err.Error(), "partial")
+	assert.Contains(t, err.Error(), "cost_finalized")
+
+	// Valid non-final partial evidence continues to pass validation.
+	validPartial := makeValidEvidenceJSON("req-na3-partial-nonfinal", map[string]any{
+		"status":         "partial",
+		"cost_finalized": false,
+		"cost_amount":    "0.01",
+	})
+	evOK, err := ValidateBillingEvidence(validPartial, "req-na3-partial-nonfinal")
+	require.NoError(t, err)
+	require.NotNil(t, evOK)
+	assert.Equal(t, "partial", evOK.Status)
+	assert.False(t, evOK.CostFinalized)
+
+	// 2. Sync settlement (Settle1RFullUpstreamCost) rejects contradictory partial+finalized as anomaly_blocked.
+	user := &model.User{Username: "u-na3-contra", AffCode: "aff-na3-contra", Quota: 100000, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-na3-contra", Name: "tok-na3", RemainQuota: 100000, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+
+	reqSync := "req-na3-sync-contra"
+	require.NoError(t, rdb.Set(ctx, BillingEvidenceKeyPrefix+reqSync, string(makeValidEvidenceJSON(reqSync, map[string]any{
+		"status":         "partial",
+		"cost_finalized": true,
+		"cost_amount":    "0.01",
+	})), 5*time.Minute).Err())
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set(common.RequestIdKey, reqSync)
+	ri := &relaycommon.RelayInfo{
+		RequestId:       reqSync,
+		UserId:          user.Id,
+		TokenId:         token.Id,
+		TokenKey:        token.Key,
+		OriginModelName: "gpt-5",
+		UsingGroup:      "route-cost",
+		RelayFormat:     types.RelayFormatOpenAI,
+		RelayMode:       relayconstant.RelayModeChatCompletions,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelId:      71,
+			ChannelSetting: dto.ChannelSettings{UpstreamCostBilling: true, UpstreamCostMarkup: 1.1},
+		},
+	}
+	require.Nil(t, PreConsumeBilling(c, 8000, ri))
+	res := Settle1RFullUpstreamCost(c, ri, &dto.Usage{PromptTokens: 100, CompletionTokens: 50}, 600)
+	require.NotNil(t, res)
+	assert.Equal(t, "anomaly_blocked", res.BillingStatus)
+	assert.Equal(t, 8000, res.Quota)
+
+	// 3. Compensator (ProcessPendingBillingEvidenceOnce) also blocks contradictory partial+finalized.
+	reqPend := "req-na3-pend-contra"
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqPend,
+		Type:      model.LogTypeConsume,
+		ChannelId: 71,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
+		RequestID:          reqPend,
+		UserID:             user.Id,
+		TokenID:            token.Id,
+		ChannelID:          71,
+		ModelName:          "gpt-5",
+		PreConsumedQuota:   8000,
+		FallbackFloorQuota: 600,
+		Markup:             1.1,
+	}))
+	require.NoError(t, rdb.Set(ctx, BillingEvidenceKeyPrefix+reqPend, string(makeValidEvidenceJSON(reqPend, map[string]any{
+		"status":         "partial",
+		"cost_finalized": true,
+		"cost_amount":    "0.01",
+	})), 5*time.Minute).Err())
+
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+	var updatedLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqPend).First(&updatedLog).Error)
+	assert.Equal(t, 8000, updatedLog.Quota)
+	var other map[string]any
+	require.NoError(t, common.Unmarshal([]byte(updatedLog.Other), &other))
+	assert.Equal(t, "anomaly_blocked", other["billing_status"])
+}
+
+func TestNA3_DisconnectCaseCClampsFallbackFloor(t *testing.T) {
+	db, _, rdb := setup1RTestDBAndRedis(t)
+	prevQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() {
+		common.QuotaPerUnit = prevQuotaPerUnit
+	})
+	t.Setenv("ZZ_BILLING_DISCONNECT_GRACE_MS", "20")
+
+	user := &model.User{Username: "u-na3-clamp", AffCode: "aff-na3-clamp", Quota: 5000000, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-na3-clamp", Name: "tok-na3-clamp", RemainQuota: 5000000, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+
+	newDisconnectedCtxAndRelay := func(reqID string, preConsume int) (*gin.Context, *relaycommon.RelayInfo) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set(common.RequestIdKey, reqID)
+		ss := relaycommon.NewStreamStatus()
+		ss.SetEndReason(relaycommon.StreamEndReasonClientGone, context.Canceled)
+		ss.RequireTerminal()
+		ri := &relaycommon.RelayInfo{
+			RequestId:       reqID,
+			UserId:          user.Id,
+			TokenId:         token.Id,
+			TokenKey:        token.Key,
+			OriginModelName: "gpt-5",
+			UsingGroup:      "route-quality",
+			RelayFormat:     types.RelayFormatOpenAI,
+			RelayMode:       relayconstant.RelayModeChatCompletions,
+			IsStream:        true,
+			StreamStatus:    ss,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelId:      72,
+				ChannelSetting: dto.ChannelSettings{UpstreamCostBilling: true, UpstreamCostMarkup: 1.1},
+			},
+		}
+		if preConsume > 0 {
+			require.Nil(t, PreConsumeBilling(c, preConsume, ri))
+		}
+		return c, ri
+	}
+
+	t.Run("preconsume_positive_clamps_oversized_fallback_to_held_quota", func(t *testing.T) {
+		c, ri := newDisconnectedCtxAndRelay("req-na3-disc-clamp-held", 8000)
+		res := Settle1RFullUpstreamCost(c, ri, &dto.Usage{PromptTokens: 20000, CompletionTokens: 5000}, 25000)
+		require.NotNil(t, res)
+		assert.Equal(t, "disconnect_partial", res.BillingStatus)
+		assert.Equal(t, 8000, res.Quota, "Case C must clamp fallbackFloorQuota to heldQuota when preConsumedQuota > 0")
+	})
+
+	t.Run("preconsume_positive_preserves_smaller_fallback_floor", func(t *testing.T) {
+		c, ri := newDisconnectedCtxAndRelay("req-na3-disc-under-held", 8000)
+		res := Settle1RFullUpstreamCost(c, ri, &dto.Usage{PromptTokens: 100, CompletionTokens: 50}, 1500)
+		require.NotNil(t, res)
+		assert.Equal(t, "disconnect_partial", res.BillingStatus)
+		assert.Equal(t, 1500, res.Quota)
+	})
+
+	t.Run("zero_preconsume_clamps_oversized_fallback_to_max_cap", func(t *testing.T) {
+		t.Setenv("ZZ_QUALITY_FAILOVER_MAX_ESTIMATED_COST_USD", "2.5") // $2.5 * 500000 = 1,250,000
+		c, ri := newDisconnectedCtxAndRelay("req-na3-disc-zero-preconsume-cap", 0)
+		res := Settle1RFullUpstreamCost(c, ri, &dto.Usage{PromptTokens: 100000, CompletionTokens: 50000}, 9_000_000)
+		require.NotNil(t, res)
+		assert.Equal(t, "disconnect_partial", res.BillingStatus)
+		assert.Equal(t, 1_250_000, res.Quota, "Case C must clamp fallbackFloorQuota to GetMaxFallbackFloorQuota() when preConsumedQuota == 0")
+	})
+
+	t.Run("zero_preconsume_preserves_fallback_within_max_cap", func(t *testing.T) {
+		t.Setenv("ZZ_QUALITY_FAILOVER_MAX_ESTIMATED_COST_USD", "2.5")
+		c, ri := newDisconnectedCtxAndRelay("req-na3-disc-zero-preconsume-ok", 0)
+		res := Settle1RFullUpstreamCost(c, ri, &dto.Usage{PromptTokens: 1000, CompletionTokens: 500}, 5000)
+		require.NotNil(t, res)
+		assert.Equal(t, "disconnect_partial", res.BillingStatus)
+		assert.Equal(t, 5000, res.Quota)
+	})
+
+	t.Run("disconnected_with_nonfinal_partial_evidence_also_clamps_to_held_quota", func(t *testing.T) {
+		reqID := "req-na3-disc-partial-ev"
+		require.NoError(t, rdb.Set(context.Background(), BillingEvidenceKeyPrefix+reqID, string(makeValidEvidenceJSON(reqID, map[string]any{
+			"status":         "partial",
+			"cost_finalized": false,
+			"cost_amount":    "0.05",
+		})), 5*time.Minute).Err())
+		c, ri := newDisconnectedCtxAndRelay(reqID, 6000)
+		res := Settle1RFullUpstreamCost(c, ri, &dto.Usage{PromptTokens: 10000, CompletionTokens: 2000}, 19000)
+		require.NotNil(t, res)
+		assert.Equal(t, "disconnect_partial", res.BillingStatus)
+		assert.Equal(t, 6000, res.Quota)
+		assert.Equal(t, "dep-gpt5-01", res.FinalModelID)
+	})
+
+	t.Run("negative_fallback_with_positive_usage_uses_held_or_min_one", func(t *testing.T) {
+		c1, ri1 := newDisconnectedCtxAndRelay("req-na3-disc-neg-held", 4000)
+		res1 := Settle1RFullUpstreamCost(c1, ri1, &dto.Usage{PromptTokens: 50, CompletionTokens: 10}, -100)
+		require.NotNil(t, res1)
+		assert.Equal(t, "disconnect_partial", res1.BillingStatus)
+		assert.Equal(t, 4000, res1.Quota)
+
+		c2, ri2 := newDisconnectedCtxAndRelay("req-na3-disc-neg-zero-held", 0)
+		res2 := Settle1RFullUpstreamCost(c2, ri2, &dto.Usage{PromptTokens: 50, CompletionTokens: 10}, -100)
+		require.NotNil(t, res2)
+		assert.Equal(t, "disconnect_partial", res2.BillingStatus)
+		assert.Equal(t, 1, res2.Quota)
+	})
 }
