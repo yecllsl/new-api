@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
@@ -279,6 +282,7 @@ func TestPendingBillingQuotaDeltaTx_BestEffortRedisRefreshDoesNotReleaseIdempote
 	prevRDB := common.RDB
 	common.RDB = closedRDB
 	t.Cleanup(func() {
+		model.ResetDirtyPendingBillingCachesForTest()
 		common.RDB = prevRDB
 	})
 
@@ -498,4 +502,430 @@ func TestZeroPreConsumeTrustedUser_FallbackFloorPersistedAndChargedOnExpiry(t *t
 	var gotChannel model.Channel
 	require.NoError(t, db.First(&gotChannel, ch.Id).Error)
 	assert.Equal(t, int64(5000), gotChannel.UsedQuota)
+}
+
+func TestPendingBilling_CrashBeforeDBCommit_LeaseDeferAndRetryOnce(t *testing.T) {
+	db, mr, rdb := setup1RTestDBAndRedis(t)
+	ctx := context.Background()
+
+	initialQuota := 100000
+	preConsumed := 8000
+	actualQuota := 11000 // 0.02 * 1.1 * 500000 (delta = +3000)
+	user := &model.User{Username: "u-crash1", AffCode: "aff-crash1", Quota: initialQuota - preConsumed, UsedQuota: preConsumed, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-crash1", Name: "tok-crash1", RemainQuota: initialQuota - preConsumed, UsedQuota: preConsumed, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+	ch := &model.Channel{Name: "ch-crash1", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: int64(preConsumed)}
+	require.NoError(t, db.Create(ch).Error)
+
+	reqID := "req-crash-before-db-commit"
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqID,
+		Type:      model.LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     preConsumed,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
+		RequestID:        reqID,
+		UserID:           user.Id,
+		TokenID:          token.Id,
+		ChannelID:        ch.Id,
+		ModelName:        "gpt-5",
+		PreConsumedQuota: preConsumed,
+		Markup:           1.1,
+	}))
+	require.NoError(t, rdb.Set(ctx, BillingEvidenceKeyPrefix+reqID, string(makeValidEvidenceJSON(reqID, map[string]any{
+		"event_id":       "evt-crash1",
+		"attempt_id":     "att-1",
+		"cost_amount":    "0.02",
+		"cost_finalized": true,
+		"status":         "succeeded",
+	})), 5*time.Minute).Err())
+
+	// Simulate worker crash AFTER acquiring in-progress lease, BEFORE DB tx commit.
+	require.NoError(t, rdb.Set(ctx, BillingSettledKeyPrefix+reqID, formatPendingLeaseValue("dead-worker", "evt-crash1", "att-1"), BillingPendingLeaseTTL).Err())
+
+	// Tick 1 while lease is active: must defer and MUST NOT delete pending entry!
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+	isMember, err := rdb.SIsMember(ctx, BillingPendingSetKey, reqID).Result()
+	require.NoError(t, err)
+	assert.True(t, isMember, "active in_progress lease must NOT delete pending entry")
+	var gotUser model.User
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, initialQuota-preConsumed, gotUser.Quota)
+
+	// Lease expires -> Tick 2 executes DB tx once, marks completed, updates log, removes pending entry.
+	mr.FastForward(BillingPendingLeaseTTL + time.Second)
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotUser.Quota)
+	assert.Equal(t, actualQuota, gotUser.UsedQuota)
+	var gotToken model.Token
+	require.NoError(t, db.First(&gotToken, token.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotToken.RemainQuota)
+	var gotChannel model.Channel
+	require.NoError(t, db.First(&gotChannel, ch.Id).Error)
+	assert.Equal(t, int64(actualQuota), gotChannel.UsedQuota)
+
+	var gotLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqID).First(&gotLog).Error)
+	assert.Equal(t, actualQuota, gotLog.Quota)
+	var otherMap map[string]any
+	require.NoError(t, common.Unmarshal([]byte(gotLog.Other), &otherMap))
+	assert.Equal(t, "settled", otherMap["billing_status"])
+
+	settledVal, err := rdb.Get(ctx, BillingSettledKeyPrefix+reqID).Result()
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(settledVal, BillingSettledCompletedPrefix))
+	isMember, err = rdb.SIsMember(ctx, BillingPendingSetKey, reqID).Result()
+	require.NoError(t, err)
+	assert.False(t, isMember)
+
+	// Tick 3 is a no-op with zero double billing.
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotUser.Quota)
+}
+
+func TestPendingBilling_CrashAfterDBCommitBeforeRedisComplete_NoDoubleChargeAndCompletesLog(t *testing.T) {
+	db, mr, rdb := setup1RTestDBAndRedis(t)
+	ctx := context.Background()
+
+	initialQuota := 100000
+	preConsumed := 8000
+	actualQuota := 11000 // delta = +3000
+	user := &model.User{Username: "u-crash2", AffCode: "aff-crash2", Quota: initialQuota - preConsumed, UsedQuota: preConsumed, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-crash2", Name: "tok-crash2", RemainQuota: initialQuota - preConsumed, UsedQuota: preConsumed, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+	ch := &model.Channel{Name: "ch-crash2", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: int64(preConsumed)}
+	require.NoError(t, db.Create(ch).Error)
+
+	reqID := "req-crash-after-db-before-redis"
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqID,
+		Type:      model.LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     preConsumed,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	meta := PendingBillingMeta{
+		RequestID:        reqID,
+		UserID:           user.Id,
+		TokenID:          token.Id,
+		ChannelID:        ch.Id,
+		ModelName:        "gpt-5",
+		PreConsumedQuota: preConsumed,
+		Markup:           1.1,
+	}
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, meta))
+	require.NoError(t, rdb.Set(ctx, BillingEvidenceKeyPrefix+reqID, string(makeValidEvidenceJSON(reqID, map[string]any{
+		"event_id":       "evt-crash2",
+		"attempt_id":     "att-1",
+		"cost_amount":    "0.02",
+		"cost_finalized": true,
+		"status":         "succeeded",
+	})), 5*time.Minute).Err())
+
+	// Simulate Crash 2: DB tx committed (quota + durable receipt), then worker
+	// crashed BEFORE flipping Redis lease to completed, BEFORE meta.QuotaSettled=true,
+	// and BEFORE updating consume log.
+	txRes, err := model.ApplyPendingBillingQuotaDeltaTxWithReceipt(model.PendingBillingQuotaDeltaParams{
+		RequestID:    reqID,
+		EventID:      "evt-crash2",
+		AttemptID:    "att-1",
+		SettledQuota: actualQuota,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        actualQuota - preConsumed,
+	})
+	require.NoError(t, err)
+	require.False(t, txRes.AlreadySettled)
+	require.NoError(t, rdb.Set(ctx, BillingSettledKeyPrefix+reqID, formatPendingLeaseValue("dead-worker-2", "evt-crash2", "att-1"), BillingPendingLeaseTTL).Err())
+
+	// While old lease is active, retry defers safely without deleting pending entry.
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+
+	// Lease expires -> retry hits DB receipt (AlreadySettled=true): ZERO double charge,
+	// promotes Redis to completed, updates consume log, and deletes pending entry.
+	mr.FastForward(BillingPendingLeaseTTL + time.Second)
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+
+	var gotUser model.User
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotUser.Quota, "must NOT double-charge after crash between DB commit and Redis complete")
+	assert.Equal(t, actualQuota, gotUser.UsedQuota)
+	var gotToken model.Token
+	require.NoError(t, db.First(&gotToken, token.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotToken.RemainQuota)
+	var gotChannel model.Channel
+	require.NoError(t, db.First(&gotChannel, ch.Id).Error)
+	assert.Equal(t, int64(actualQuota), gotChannel.UsedQuota)
+
+	var gotLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqID).First(&gotLog).Error)
+	assert.Equal(t, actualQuota, gotLog.Quota)
+	var otherMap map[string]any
+	require.NoError(t, common.Unmarshal([]byte(gotLog.Other), &otherMap))
+	assert.Equal(t, "settled", otherMap["billing_status"])
+
+	settledVal, err := rdb.Get(ctx, BillingSettledKeyPrefix+reqID).Result()
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(settledVal, BillingSettledCompletedPrefix))
+	isMember, err := rdb.SIsMember(ctx, BillingPendingSetKey, reqID).Result()
+	require.NoError(t, err)
+	assert.False(t, isMember)
+}
+
+func TestPendingBilling_CrashAfterRedisCompletedBeforeLogUpdate_CompletesLogWithoutDoubleCharge(t *testing.T) {
+	db, _, rdb := setup1RTestDBAndRedis(t)
+	ctx := context.Background()
+
+	initialQuota := 100000
+	preConsumed := 8000
+	actualQuota := 11000
+	user := &model.User{Username: "u-crash3", AffCode: "aff-crash3", Quota: initialQuota - actualQuota, UsedQuota: actualQuota, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-crash3", Name: "tok-crash3", RemainQuota: initialQuota - actualQuota, UsedQuota: actualQuota, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+	ch := &model.Channel{Name: "ch-crash3", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: int64(actualQuota)}
+	require.NoError(t, db.Create(ch).Error)
+
+	reqID := "req-crash-after-completed-before-log"
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
+		RequestID:        reqID,
+		UserID:           user.Id,
+		TokenID:          token.Id,
+		ChannelID:        ch.Id,
+		ModelName:        "gpt-5",
+		PreConsumedQuota: preConsumed,
+		QuotaSettled:     false, // crashed before persisting meta.QuotaSettled=true
+		Markup:           1.1,
+	}))
+	require.NoError(t, rdb.Set(ctx, BillingEvidenceKeyPrefix+reqID, string(makeValidEvidenceJSON(reqID, map[string]any{
+		"event_id":       "evt-crash3",
+		"attempt_id":     "att-1",
+		"cost_amount":    "0.02",
+		"cost_finalized": true,
+		"status":         "succeeded",
+	})), 5*time.Minute).Err())
+	require.NoError(t, rdb.Set(ctx, BillingSettledKeyPrefix+reqID, formatCompletedSettlementValue(actualQuota, "evt-crash3", "att-1"), BillingPendingTTL).Err())
+
+	// Tick 1: log row missing -> must NOT delete pending entry and must NOT re-charge.
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+	isMember, err := rdb.SIsMember(ctx, BillingPendingSetKey, reqID).Result()
+	require.NoError(t, err)
+	assert.True(t, isMember)
+
+	// Log row appears -> Tick 2 updates log cleanly with ZERO quota re-application, then removes pending entry.
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqID,
+		Type:      model.LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     preConsumed,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+
+	var gotUser model.User
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotUser.Quota)
+	var gotLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqID).First(&gotLog).Error)
+	assert.Equal(t, actualQuota, gotLog.Quota)
+	var otherMap map[string]any
+	require.NoError(t, common.Unmarshal([]byte(gotLog.Other), &otherMap))
+	assert.Equal(t, "settled", otherMap["billing_status"])
+	isMember, err = rdb.SIsMember(ctx, BillingPendingSetKey, reqID).Result()
+	require.NoError(t, err)
+	assert.False(t, isMember)
+}
+
+func TestPendingBilling_ConcurrentCompensatorRace_SettlesExactlyOnce(t *testing.T) {
+	db, _, rdb := setup1RTestDBAndRedis(t)
+	ctx := context.Background()
+
+	initialQuota := 100000
+	preConsumed := 8000
+	actualQuota := 11000
+	user := &model.User{Username: "u-race", AffCode: "aff-race", Quota: initialQuota - preConsumed, UsedQuota: preConsumed, Status: common.UserStatusEnabled, AuthVersion: 1}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-race", Name: "tok-race", RemainQuota: initialQuota - preConsumed, UsedQuota: preConsumed, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+	ch := &model.Channel{Name: "ch-race", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: int64(preConsumed)}
+	require.NoError(t, db.Create(ch).Error)
+
+	reqID := "req-concurrent-race"
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqID,
+		Type:      model.LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     preConsumed,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	require.NoError(t, EnqueuePendingBillingEvidence(rdb, PendingBillingMeta{
+		RequestID:        reqID,
+		UserID:           user.Id,
+		TokenID:          token.Id,
+		ChannelID:        ch.Id,
+		ModelName:        "gpt-5",
+		PreConsumedQuota: preConsumed,
+		Markup:           1.1,
+	}))
+	require.NoError(t, rdb.Set(ctx, BillingEvidenceKeyPrefix+reqID, string(makeValidEvidenceJSON(reqID, map[string]any{
+		"event_id":       "evt-race",
+		"attempt_id":     "att-1",
+		"cost_amount":    "0.02",
+		"cost_finalized": true,
+		"status":         "succeeded",
+	})), 5*time.Minute).Err())
+
+	start := make(chan struct{})
+	results := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range 2 {
+		wg.Go(func() {
+			<-start
+			results[i] = ProcessPendingBillingEvidenceOnce(ctx, rdb)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	assert.Equal(t, 1, results[0]+results[1], "exactly one concurrent compensator should complete the pending entry")
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(ctx, rdb))
+
+	var gotUser model.User
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotUser.Quota)
+	assert.Equal(t, actualQuota, gotUser.UsedQuota)
+	var gotToken model.Token
+	require.NoError(t, db.First(&gotToken, token.Id).Error)
+	assert.Equal(t, initialQuota-actualQuota, gotToken.RemainQuota)
+	var gotChannel model.Channel
+	require.NoError(t, db.First(&gotChannel, ch.Id).Error)
+	assert.Equal(t, int64(actualQuota), gotChannel.UsedQuota)
+	var gotLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqID).First(&gotLog).Error)
+	assert.Equal(t, actualQuota, gotLog.Quota)
+}
+
+func TestPendingBilling_RedisOutageThenRecovery_CompensatorResyncsStaleQuotaCache(t *testing.T) {
+	db, _, evRDB := setup1RTestDBAndRedis(t)
+	ctx := context.Background()
+
+	// Separate cache Redis (new-api-redis) from evidence Redis (litellm-redis),
+	// mirroring the 88.190 dual-Redis topology.
+	cacheMR, err := miniredis.Run()
+	require.NoError(t, err)
+	cacheRDB := redis.NewClient(&redis.Options{Addr: cacheMR.Addr()})
+	closedCacheRDB := redis.NewClient(&redis.Options{Addr: "127.0.0.1:0"})
+	require.NoError(t, closedCacheRDB.Close())
+
+	prevRDB := common.RDB
+	common.RDB = cacheRDB
+	t.Cleanup(func() {
+		model.ResetDirtyPendingBillingCachesForTest()
+		common.RDB = prevRDB
+		_ = cacheRDB.Close()
+		cacheMR.Close()
+	})
+
+	initialQuota := 100000
+	preConsumed := 8000
+	actualQuota := 11000 // delta = +3000 (SQL quota moves 92000 -> 89000)
+	user := &model.User{
+		Username:    "u-resync-e2e",
+		AffCode:     "aff-resync-e2e",
+		Quota:       initialQuota - preConsumed,
+		UsedQuota:   preConsumed,
+		Status:      common.UserStatusEnabled,
+		Role:        common.RoleCommonUser,
+		Group:       "default",
+		AuthVersion: 1,
+	}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{
+		UserId:      user.Id,
+		Key:         "sk-resync-e2e",
+		Name:        "tok-resync-e2e",
+		RemainQuota: initialQuota - preConsumed,
+		UsedQuota:   preConsumed,
+		Status:      common.TokenStatusEnabled,
+		ExpiredTime: -1,
+	}
+	require.NoError(t, db.Create(token).Error)
+	ch := &model.Channel{Name: "ch-resync-e2e", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: int64(preConsumed)}
+	require.NoError(t, db.Create(ch).Error)
+
+	// Populate signed caches in new-api-redis with 92000.
+	ucBefore, err := model.GetUserCache(user.Id)
+	require.NoError(t, err)
+	require.Equal(t, 92000, ucBefore.Quota)
+	tcBefore, err := model.GetTokenByKey(token.Key, true)
+	require.NoError(t, err)
+	require.Equal(t, 92000, tcBefore.RemainQuota)
+
+	reqID := "req-cache-resync-e2e"
+	require.NoError(t, db.Create(&model.Log{
+		UserId:    user.Id,
+		RequestId: reqID,
+		Type:      model.LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     preConsumed,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	require.NoError(t, EnqueuePendingBillingEvidence(evRDB, PendingBillingMeta{
+		RequestID:        reqID,
+		UserID:           user.Id,
+		TokenID:          token.Id,
+		ChannelID:        ch.Id,
+		ModelName:        "gpt-5",
+		PreConsumedQuota: preConsumed,
+		Markup:           1.1,
+	}))
+	require.NoError(t, evRDB.Set(ctx, BillingEvidenceKeyPrefix+reqID, string(makeValidEvidenceJSON(reqID, map[string]any{
+		"event_id":       "evt-resync",
+		"attempt_id":     "att-1",
+		"cost_amount":    "0.02",
+		"cost_finalized": true,
+		"status":         "succeeded",
+	})), 5*time.Minute).Err())
+
+	// Simulate new-api-redis outage during settlement while litellm-redis + SQL succeed.
+	common.RDB = closedCacheRDB
+	assert.Equal(t, 1, ProcessPendingBillingEvidenceOnce(ctx, evRDB))
+
+	// Pending set is now empty, SQL is 89000, but new-api-redis still holds stale 92000.
+	dirtyUsers, dirtyTokens := model.DirtyPendingBillingCacheCounts()
+	assert.Equal(t, 1, dirtyUsers)
+	assert.Equal(t, 1, dirtyTokens)
+
+	// new-api-redis recovers. Even though pending set is empty, next compensator
+	// tick drains the dirty set and invalidates stale hashes.
+	common.RDB = cacheRDB
+	assert.Equal(t, 0, ProcessPendingBillingEvidenceOnce(ctx, evRDB))
+	dirtyUsers, dirtyTokens = model.DirtyPendingBillingCacheCounts()
+	assert.Equal(t, 0, dirtyUsers)
+	assert.Equal(t, 0, dirtyTokens)
+
+	// Subsequent cache reads re-hydrate exact SQL truth (89000).
+	ucAfter, err := model.GetUserCache(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, initialQuota-actualQuota, ucAfter.Quota)
+	tcAfter, err := model.GetTokenByKey(token.Key, true)
+	require.NoError(t, err)
+	assert.Equal(t, initialQuota-actualQuota, tcAfter.RemainQuota)
 }
