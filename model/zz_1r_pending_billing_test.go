@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"database/sql"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -673,5 +674,342 @@ func TestPendingBilling_LivePG(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, alreadyDone)
 	require.NoError(t, pgDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000+5*500000, gotUser.Quota)
+}
+
+func normalizeLiveMySQLDSN(raw string) string {
+	base, query, hasQuery := strings.Cut(strings.TrimSpace(raw), "?")
+	vals, err := url.ParseQuery(query)
+	if err != nil || !hasQuery {
+		vals = url.Values{}
+	}
+	vals.Set("parseTime", "true")
+	vals.Set("clientFoundRows", "false")
+	if vals.Get("charset") == "" {
+		vals.Set("charset", "utf8mb4")
+	}
+	return base + "?" + vals.Encode()
+}
+
+func TestPendingBilling_LiveMySQL(t *testing.T) {
+	rawDSN := strings.TrimSpace(os.Getenv("ZZ_LIVE_MYSQL_DSN"))
+	if rawDSN == "" {
+		t.Skip("ZZ_LIVE_MYSQL_DSN not set; skipping live MySQL integration test")
+	}
+
+	dsn := normalizeLiveMySQLDSN(rawDSN)
+	mysqlDB, err := gorm.Open(
+		mysqlMigrationDialector{mysql.Dialector{Config: &mysql.Config{DSN: dsn}}},
+		&gorm.Config{},
+	)
+	require.NoError(t, err)
+	mysqlSQLDB, err := mysqlDB.DB()
+	require.NoError(t, err)
+
+	var mysqlVersion string
+	require.NoError(t, mysqlDB.Raw("SELECT VERSION()").Scan(&mysqlVersion).Error)
+	t.Logf("Connected live MySQL (clientFoundRows=false): %s", mysqlVersion)
+
+	prevDB, prevLogDB := DB, LOG_DB
+	prevMainType, prevLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	prevRedis := common.RedisEnabled
+	prevBatch := common.BatchUpdateEnabled
+	prevQuotaPerUnit := common.QuotaPerUnit
+
+	DB = mysqlDB
+	LOG_DB = mysqlDB
+	common.SetDatabaseTypes(common.DatabaseTypeMySQL, common.DatabaseTypeMySQL)
+	common.RedisEnabled = false
+	common.BatchUpdateEnabled = false
+	common.QuotaPerUnit = 500000
+	initCol()
+
+	pendingSettlementMigrateMu.Lock()
+	prevEnsured := ensuredSettlementSQLDB
+	ensuredSettlementSQLDB = nil
+	pendingSettlementMigrateMu.Unlock()
+
+	t.Cleanup(func() {
+		_ = mysqlDB.Exec("DROP TRIGGER IF EXISTS zz_trg_fail_token").Error
+		pendingSettlementMigrateMu.Lock()
+		ensuredSettlementSQLDB = prevEnsured
+		pendingSettlementMigrateMu.Unlock()
+		DB = prevDB
+		LOG_DB = prevLogDB
+		common.SetDatabaseTypes(prevMainType, prevLogType)
+		common.RedisEnabled = prevRedis
+		common.BatchUpdateEnabled = prevBatch
+		common.QuotaPerUnit = prevQuotaPerUnit
+		initCol()
+		_ = mysqlSQLDB.Close()
+	})
+
+	require.NoError(t, mysqlDB.AutoMigrate(&User{}, &Token{}, &Channel{}, &Log{}, &TopUp{}, &QuotaData{}, &UserSubscription{}))
+	_ = mysqlDB.Exec("DROP TRIGGER IF EXISTS zz_trg_fail_token").Error
+
+	// 1. EnsurePendingBillingSettlementTable fresh creation + repeat startup idempotency + MySQL schema/PK/index check.
+	require.NoError(t, EnsurePendingBillingSettlementTable())
+	pendingSettlementMigrateMu.Lock()
+	ensuredSettlementSQLDB = nil
+	pendingSettlementMigrateMu.Unlock()
+	require.NoError(t, EnsurePendingBillingSettlementTable())
+	require.NoError(t, mysqlDB.AutoMigrate(&PendingBillingSettlement{}))
+	assert.True(t, mysqlDB.Migrator().HasTable(&PendingBillingSettlement{}))
+
+	var pkColumns []string
+	require.NoError(t, mysqlDB.Raw(`
+		SELECT column_name
+		FROM information_schema.statistics
+		WHERE table_schema = DATABASE()
+		  AND table_name = 'zz_pending_billing_settlements'
+		  AND index_name = 'PRIMARY'
+		ORDER BY seq_in_index
+	`).Scan(&pkColumns).Error)
+	assert.Equal(t, []string{"request_id"}, pkColumns)
+
+	var indexNames []string
+	require.NoError(t, mysqlDB.Raw(`
+		SELECT DISTINCT index_name
+		FROM information_schema.statistics
+		WHERE table_schema = DATABASE()
+		  AND table_name = 'zz_pending_billing_settlements'
+	`).Scan(&indexNames).Error)
+	assert.Contains(t, indexNames, "idx_zz_pbs_created_at")
+
+	var colNames []string
+	require.NoError(t, mysqlDB.Raw(`
+		SELECT column_name
+		FROM information_schema.columns
+		WHERE table_schema = DATABASE()
+		  AND table_name = 'zz_pending_billing_settlements'
+	`).Scan(&colNames).Error)
+	assert.Len(t, colNames, 10)
+	for _, wantCol := range []string{"request_id", "claim_token", "event_id", "attempt_id", "user_id", "token_id", "channel_id", "settled_quota", "delta", "created_at_unix"} {
+		assert.Contains(t, colNames, wantCol)
+	}
+	t.Logf("MySQL schema verified: pk=%v indexes=%v columns=%d", pkColumns, indexNames, len(colNames))
+
+	// Clean prior test artifacts if ephemeral DB is reused across runs.
+	_ = mysqlDB.Where("request_id LIKE ?", "mysql-req-%").Delete(&PendingBillingSettlement{}).Error
+	_ = mysqlDB.Where("request_id LIKE ?", "mysql-req-%").Delete(&Log{}).Error
+	_ = mysqlDB.Where("trade_no = ?", "MYSQL-EPAY-LIVE-001").Delete(&TopUp{}).Error
+	_ = mysqlDB.Where("`key` = ?", "sk_mysql_live_key").Delete(&Token{}).Error
+	_ = mysqlDB.Unscoped().Where("username = ?", "mysql_live_user").Delete(&User{}).Error
+	_ = mysqlDB.Where("name = ?", "mysql_live_ch").Delete(&Channel{}).Error
+
+	// Seed user, token, channel on live MySQL.
+	user := User{Username: "mysql_live_user", AffCode: "aff_mysql_live", Quota: 92000, UsedQuota: 8000, Status: common.UserStatusEnabled}
+	require.NoError(t, mysqlDB.Create(&user).Error)
+	token := Token{UserId: user.Id, Key: "sk_mysql_live_key", Name: "mysql_tok", RemainQuota: 92000, UsedQuota: 8000, Status: common.TokenStatusEnabled}
+	require.NoError(t, mysqlDB.Create(&token).Error)
+	ch := Channel{Name: "mysql_live_ch", Key: "k", Type: 1, Status: common.ChannelStatusEnabled, Group: "default", Models: "gpt-5", UsedQuota: 8000}
+	require.NoError(t, mysqlDB.Create(&ch).Error)
+
+	// 2. ApplyPendingBillingQuotaDeltaTxWithReceipt: commit + duplicate ON DUPLICATE KEY/FOR UPDATE + rollback on MySQL trigger error.
+	res1, err := ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "mysql-req-commit-1",
+		EventID:      "mysql-evt-1",
+		AttemptID:    "att-1",
+		SettledQuota: 11000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        3000,
+	})
+	require.NoError(t, err)
+	assert.False(t, res1.AlreadySettled)
+	assert.Equal(t, 11000, res1.SettledQuota)
+
+	var gotUser User
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 89000, gotUser.Quota)
+	assert.Equal(t, 11000, gotUser.UsedQuota)
+	var gotToken Token
+	require.NoError(t, mysqlDB.First(&gotToken, token.Id).Error)
+	assert.Equal(t, 89000, gotToken.RemainQuota)
+	assert.Equal(t, 11000, gotToken.UsedQuota)
+	var gotCh Channel
+	require.NoError(t, mysqlDB.First(&gotCh, ch.Id).Error)
+	assert.Equal(t, int64(11000), gotCh.UsedQuota)
+
+	// Duplicate receipt conflict with different delta MUST short-circuit (AlreadySettled=true, zero double charge).
+	resDup, err := ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "mysql-req-commit-1",
+		EventID:      "mysql-evt-1-dup",
+		AttemptID:    "att-2",
+		SettledQuota: 2000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        -6000,
+	})
+	require.NoError(t, err)
+	assert.True(t, resDup.AlreadySettled)
+	assert.Equal(t, 11000, resDup.SettledQuota)
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 89000, gotUser.Quota)
+
+	// Rollback on error: inject a MySQL BEFORE UPDATE trigger on tokens -> both quota and receipt MUST roll back.
+	require.NoError(t, mysqlDB.Exec(`
+		CREATE TRIGGER zz_trg_fail_token
+		BEFORE UPDATE ON tokens
+		FOR EACH ROW
+		SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected mysql token update failure'
+	`).Error)
+
+	_, err = ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "mysql-req-rollback-1",
+		EventID:      "mysql-evt-rb",
+		AttemptID:    "att-1",
+		SettledQuota: 13000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        2000,
+	})
+	require.Error(t, err)
+	require.NoError(t, mysqlDB.Exec("DROP TRIGGER IF EXISTS zz_trg_fail_token").Error)
+
+	_, found, err := GetPendingBillingSettlement("mysql-req-rollback-1")
+	require.NoError(t, err)
+	assert.False(t, found, "rolled-back MySQL tx must not leave receipt row")
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 89000, gotUser.Quota)
+
+	// Retry after trigger removal commits cleanly once.
+	resRetry, err := ApplyPendingBillingQuotaDeltaTxWithReceipt(PendingBillingQuotaDeltaParams{
+		RequestID:    "mysql-req-rollback-1",
+		EventID:      "mysql-evt-rb",
+		AttemptID:    "att-1",
+		SettledQuota: 13000,
+		UserID:       user.Id,
+		TokenID:      token.Id,
+		ChannelID:    ch.Id,
+		Delta:        2000,
+	})
+	require.NoError(t, err)
+	assert.False(t, resRetry.AlreadySettled)
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000, gotUser.Quota)
+
+	// 3. MergeAndUpdatePendingConsumeLogByRequestID on live MySQL (clientFoundRows=false):
+	//    initial update + identical-value retry + live MySQL native RowsAffected==0 path + ErrRecordNotFound.
+	logReqID := "mysql-req-log-merge-1"
+	require.NoError(t, mysqlDB.Create(&Log{
+		UserId:    user.Id,
+		RequestId: logReqID,
+		Type:      LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	mergeFields := map[string]any{
+		"billing_status":       "settled",
+		"billing_price_source": "provider_reported",
+		"final_model_id":       "dep-mysql-01",
+	}
+	require.NoError(t, MergeAndUpdatePendingConsumeLogByRequestID(logReqID, 11000, mergeFields))
+	// Exact identical-value retry returns nil cleanly.
+	require.NoError(t, MergeAndUpdatePendingConsumeLogByRequestID(logReqID, 11000, mergeFields))
+
+	var gotLog Log
+	require.NoError(t, mysqlDB.Where("request_id = ? AND type = ?", logReqID, LogTypeConsume).First(&gotLog).Error)
+	assert.Equal(t, 11000, gotLog.Quota)
+	assert.Contains(t, gotLog.Other, `"settled"`)
+
+	// Verify live MySQL connection truly runs with clientFoundRows=false (unchanged UPDATE => RowsAffected==0).
+	directRes := mysqlDB.Model(&Log{}).
+		Where("request_id = ? AND type = ?", logReqID, LogTypeConsume).
+		Updates(map[string]any{"quota": 11000, "other": gotLog.Other})
+	require.NoError(t, directRes.Error)
+	assert.Equal(t, int64(0), directRes.RowsAffected, "live MySQL with clientFoundRows=false must report RowsAffected=0 on unchanged UPDATE")
+
+	// Exercise the real live-MySQL RowsAffected==0 existence-recheck branch inside MergeAndUpdatePendingConsumeLogByRequestID
+	// by letting a concurrent writer commit the exact same target values immediately before the UPDATE statement runs.
+	raceReqID := "mysql-req-log-rows0-race"
+	require.NoError(t, mysqlDB.Create(&Log{
+		UserId:    user.Id,
+		RequestId: raceReqID,
+		Type:      LogTypeConsume,
+		ChannelId: ch.Id,
+		ModelName: "gpt-5",
+		Quota:     8000,
+		Other:     `{"billing_status":"pending_evidence","billing_contract_version":"1"}`,
+	}).Error)
+	preWriteCB := "test:mysql_live_rows0_concurrent_writer"
+	preWrote := false
+	observedZeroRows := false
+	require.NoError(t, mysqlDB.Callback().Update().Before("gorm:update").Register(preWriteCB, func(tx *gorm.DB) {
+		if preWrote || tx.Statement == nil || tx.Statement.Table != "logs" {
+			return
+		}
+		destMap, ok := tx.Statement.Dest.(map[string]any)
+		if !ok {
+			return
+		}
+		targetOther, ok := destMap["other"].(string)
+		if !ok {
+			return
+		}
+		preWrote = true
+		_ = mysqlDB.Session(&gorm.Session{NewDB: true}).Exec(
+			"UPDATE logs SET quota = ?, other = ? WHERE request_id = ? AND type = ?",
+			destMap["quota"], targetOther, raceReqID, LogTypeConsume,
+		).Error
+	}))
+	observeCB := "test:mysql_live_rows0_observer"
+	require.NoError(t, mysqlDB.Callback().Update().After("gorm:update").Register(observeCB, func(tx *gorm.DB) {
+		if preWrote && tx.Statement != nil && tx.Statement.Table == "logs" && tx.RowsAffected == 0 {
+			observedZeroRows = true
+		}
+	}))
+	t.Cleanup(func() {
+		_ = mysqlDB.Callback().Update().Remove(preWriteCB)
+		_ = mysqlDB.Callback().Update().Remove(observeCB)
+	})
+	require.NoError(t, MergeAndUpdatePendingConsumeLogByRequestID(raceReqID, 11000, mergeFields))
+	assert.True(t, observedZeroRows, "expected live MySQL UPDATE to natively return RowsAffected==0")
+	_ = mysqlDB.Callback().Update().Remove(preWriteCB)
+	_ = mysqlDB.Callback().Update().Remove(observeCB)
+
+	assert.ErrorIs(t, MergeAndUpdatePendingConsumeLogByRequestID("mysql-req-log-missing", 1000, mergeFields), gorm.ErrRecordNotFound)
+
+	// 4. RechargeEpayWithMoney on live MySQL: tampered money rejection + exact-money commit + idempotent replay.
+	epayOrder := TopUp{
+		UserId:          user.Id,
+		Amount:          5,
+		Money:           50.00,
+		TradeNo:         "MYSQL-EPAY-LIVE-001",
+		PaymentMethod:   "alipay",
+		PaymentProvider: PaymentProviderEpay,
+		CreateTime:      common.GetTimestamp(),
+		Status:          common.TopUpStatusPending,
+	}
+	require.NoError(t, mysqlDB.Create(&epayOrder).Error)
+
+	for _, badMoney := range []string{"0.01", "49.99", "50.01", "", "abc", "-50.00", "49.995"} {
+		alreadyDone, epayErr := RechargeEpayWithMoney(epayOrder.TradeNo, "alipay", badMoney, "127.0.0.1")
+		require.ErrorIs(t, epayErr, ErrTopUpAmountMismatch)
+		assert.False(t, alreadyDone)
+	}
+	var gotOrder TopUp
+	require.NoError(t, mysqlDB.Where("trade_no = ?", epayOrder.TradeNo).First(&gotOrder).Error)
+	assert.Equal(t, common.TopUpStatusPending, gotOrder.Status)
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000, gotUser.Quota)
+
+	alreadyDone, err := RechargeEpayWithMoney(epayOrder.TradeNo, "alipay", "50.00", "127.0.0.1")
+	require.NoError(t, err)
+	assert.False(t, alreadyDone)
+	require.NoError(t, mysqlDB.Where("trade_no = ?", epayOrder.TradeNo).First(&gotOrder).Error)
+	assert.Equal(t, common.TopUpStatusSuccess, gotOrder.Status)
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 87000+5*500000, gotUser.Quota)
+
+	alreadyDone, err = RechargeEpayWithMoney(epayOrder.TradeNo, "alipay", "50", "127.0.0.1")
+	require.NoError(t, err)
+	assert.True(t, alreadyDone)
+	require.NoError(t, mysqlDB.First(&gotUser, user.Id).Error)
 	assert.Equal(t, 87000+5*500000, gotUser.Quota)
 }
