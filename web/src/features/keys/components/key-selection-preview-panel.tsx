@@ -35,6 +35,8 @@ import {
   FAMILY_OPTIONS,
   formatPreviewBand,
   formatRetailRate,
+  formatUsdPrice,
+  hasValidDirectManualPrice,
   MODALITY_OPTIONS,
   parseClipReasons,
 } from '../lib/key-selection'
@@ -105,8 +107,16 @@ function getStatusBadgeMeta(
 export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
   const { t } = useTranslation()
   const preview = props.preview ?? null
-  const band = formatPreviewBand(preview, props.defaultMarkup)
-  const status = preview?.status
+  const directPreview = preview?.direct_channel_preview ?? null
+  const directPriceValid = hasValidDirectManualPrice(directPreview)
+  const band = formatPreviewBand(
+    preview,
+    props.isDirect ? 1.0 : props.defaultMarkup
+  )
+  const status =
+    props.isDirect && preview && !directPriceValid
+      ? 'unavailable'
+      : preview?.status
   const statusMeta = getStatusBadgeMeta(status, t)
   const clip = parseClipReasons(preview?.clip_reasons)
 
@@ -187,6 +197,122 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
     props.sampleModelOptions.map((modelId) => [modelId, modelId])
   )
 
+  const renderDirectMetric = () => {
+    if (
+      !preview ||
+      preview.status === 'unavailable' ||
+      !directPriceValid ||
+      !directPreview
+    ) {
+      return (
+        <div className='space-y-1'>
+          <div className='text-destructive font-mono text-[30px] leading-tight font-extrabold tracking-tight'>
+            {t('zz.previewUnavailableHero')}
+          </div>
+          <p className='text-muted-foreground text-xs'>
+            {t('No matching candidates under current filters')}
+          </p>
+        </div>
+      )
+    }
+
+    if (props.priceMode) {
+      if (
+        directPreview.quota_type === 1 &&
+        directPreview.per_request_usd != null
+      ) {
+        return (
+          <div className='space-y-2'>
+            <div className='bg-card border-border rounded-lg border px-3 py-2.5'>
+              <div className='text-muted-foreground text-[11px]'>
+                {t('Per request')}
+              </div>
+              <div
+                data-testid='direct-per-request-price'
+                className='mt-0.5 font-mono text-lg leading-tight font-extrabold tabular-nums'
+              >
+                {formatUsdPrice(directPreview.per_request_usd)}
+              </div>
+            </div>
+            <p className='text-muted-foreground text-xs'>
+              {t('Direct channel fixed price')}{' '}
+              <span>{t('(Not a billing commitment)')}</span>
+            </p>
+          </div>
+        )
+      }
+
+      return (
+        <div className='space-y-2'>
+          <div className='grid grid-cols-2 gap-2'>
+            <div className='bg-card border-border rounded-lg border px-3 py-2.5'>
+              <div className='text-muted-foreground text-[11px]'>
+                {t('Input / 1M tokens')}
+              </div>
+              <div
+                data-testid='direct-input-price'
+                className='mt-0.5 font-mono text-lg leading-tight font-extrabold tabular-nums'
+              >
+                {formatUsdPrice(directPreview.input_usd_per_1m ?? Number.NaN)}
+              </div>
+            </div>
+            <div className='bg-card border-border rounded-lg border px-3 py-2.5'>
+              <div className='text-muted-foreground text-[11px]'>
+                {t('Output / 1M tokens')}
+              </div>
+              <div
+                data-testid='direct-output-price'
+                className='mt-0.5 font-mono text-lg leading-tight font-extrabold tabular-nums'
+              >
+                {formatUsdPrice(directPreview.output_usd_per_1m ?? Number.NaN)}
+              </div>
+            </div>
+          </div>
+          <p className='text-muted-foreground text-xs'>
+            {t('Direct channel fixed price')}{' '}
+            <span>{t('(Not a billing commitment)')}</span>
+          </p>
+        </div>
+      )
+    }
+
+    if (band) {
+      return (
+        <div className='space-y-1'>
+          <div className='flex flex-wrap items-baseline gap-2'>
+            <span
+              data-testid='retail-rate-band'
+              className='font-mono text-[30px] leading-tight font-extrabold tracking-tight tabular-nums'
+            >
+              {band.text}
+            </span>
+            <span className='text-muted-foreground text-xs'>
+              {t('(Not a billing commitment)')}
+            </span>
+          </div>
+          <p className='text-muted-foreground text-xs'>
+            {t('Direct channel fixed price')}
+          </p>
+        </div>
+      )
+    }
+
+    return (
+      <div className='space-y-1'>
+        <div
+          data-testid='price-unavailable-text'
+          className='text-2xl leading-tight font-extrabold tracking-tight'
+        >
+          {t('Unable to convert')}
+        </div>
+        <p className='text-muted-foreground text-xs'>
+          {t('Official base price unavailable for this model')}{' '}
+          <span>{t('(Not a billing commitment)')}</span>
+        </p>
+      </div>
+    )
+  }
+
   const renderMainMetric = () => {
     if (props.isPreviewLoading && !preview) {
       return (
@@ -199,6 +325,10 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
           </p>
         </div>
       )
+    }
+
+    if (props.isDirect) {
+      return renderDirectMetric()
     }
 
     if (!preview || preview.status === 'unavailable' || !band) {
@@ -393,7 +523,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
           </div>
         )}
 
-        {status === 'degraded' && (
+        {!props.isDirect && status === 'degraded' && (
           <div
             role='status'
             className='border-warning/40 bg-warning/10 space-y-2 rounded-lg border p-3 text-xs'
@@ -562,9 +692,7 @@ export function KeySelectionPreviewPanel(props: KeySelectionPreviewPanelProps) {
           </div>
           <div className='min-w-0'>
             <dt className='text-muted-foreground text-[11px]'>
-              {showPriceCapLabel
-                ? t('zz.priceCapLabel')
-                : t('Max Retail Rate')}
+              {showPriceCapLabel ? t('zz.priceCapLabel') : t('Max Retail Rate')}
             </dt>
             <dd className='mt-0.5 truncate font-mono font-semibold'>
               {rateLimitText}

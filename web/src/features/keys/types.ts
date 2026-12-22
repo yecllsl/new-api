@@ -161,6 +161,7 @@ export interface KeySelectionCapabilities {
   default_markup: number
   sample_models: Record<string, string>
   official_prices_ready: boolean
+  direct_models?: Record<string, string[]>
 }
 
 export interface RatePreviewRequest {
@@ -182,6 +183,12 @@ export interface OfficialPricePer1M {
 export interface DirectChannelPreview {
   group?: string
   mode?: string
+  pricing_source?: string | null
+  quota_type?: number | null
+  input_usd_per_1m?: number | null
+  output_usd_per_1m?: number | null
+  per_request_usd?: number | null
+  equivalent_rate?: number | null
   models?: string[]
 }
 

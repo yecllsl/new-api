@@ -67,6 +67,7 @@ import {
   generateAutoKeyName,
   getAllowedTierFamily,
   getAvailableFamiliesForModality,
+  getDirectModelOptions,
   getSampleModelOptions,
   MODALITY_OPTIONS,
   parseClipReasons,
@@ -206,12 +207,30 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
   const tierSelectDisabled =
     props.isDirect || !tierCalibrationReady || !allowedTierFamily
 
-  const sampleModelOptions = getSampleModelOptions({
-    modality: selection.modality,
-    family: selection.family,
-    sampleModelsMap: capabilities.sample_models,
-    userModels: props.models,
-  })
+  const sampleModelOptions = (() => {
+    if (props.isDirect) {
+      const directOptions = getDirectModelOptions(
+        selectedGroup,
+        capabilities,
+        props.preview
+      )
+      if (directOptions.length > 0) {
+        if (
+          selection.sampleModel &&
+          !directOptions.includes(selection.sampleModel)
+        ) {
+          return [selection.sampleModel, ...directOptions]
+        }
+        return directOptions
+      }
+    }
+    return getSampleModelOptions({
+      modality: selection.modality,
+      family: selection.family,
+      sampleModelsMap: capabilities.sample_models,
+      userModels: props.models,
+    })
+  })()
 
   const visibleGroups = capabilities.groups.filter(
     (g) => g.id !== 'route-priciest'
@@ -226,6 +245,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
 
   const autoNameSample = generateAutoKeyName({
     group: selectedGroup,
+    mode: props.isDirect ? 'direct' : 'routed',
     modality: selection.modality,
     family: selection.family,
     displayTier: selection.displayTier,
@@ -552,6 +572,14 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                       ? selectedGroup === 'route-cost' && !selection.qualityGate
                       : selectedGroup === group.id
                     const descKey = STRATEGY_DESC_KEYS[group.id]
+                    let strategyDesc = group.id
+                    if (descKey) {
+                      strategyDesc = t(descKey)
+                    } else if (group.mode === 'direct') {
+                      strategyDesc = t(
+                        'Direct channel · bypasses policy routing'
+                      )
+                    }
                     const card = (
                       <button
                         key={group.id}
@@ -587,7 +615,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                           )}
                         </span>
                         <span className='zz-strategy-card-desc'>
-                          {descKey ? t(descKey) : group.id}
+                          {strategyDesc}
                         </span>
                       </button>
                     )

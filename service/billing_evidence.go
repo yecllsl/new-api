@@ -21,24 +21,28 @@ import (
 )
 
 const (
-	BillingEvidenceSchemaVersion = "1"
-	BillingEvidenceKeyPrefix     = "zz:billing:ev:"
-	BillingNotifyChannelPrefix   = "zz:billing:notify:"
-	BillingPendingSetKey         = "zz:billing:pending"
-	BillingPendingMetaPrefix     = "zz:billing:pending:meta:"
-	BillingSettledKeyPrefix      = "zz:billing:settled:"
+	BillingEvidenceSchemaVersion   = "1"
+	BillingEvidenceKeyPrefix       = "zz:billing:ev:"
+	BillingNotifyChannelPrefix     = "zz:billing:notify:"
+	BillingPendingSetKey           = "zz:billing:pending"
+	BillingPendingMetaPrefix       = "zz:billing:pending:meta:"
+	BillingSettledKeyPrefix        = "zz:billing:settled:"
+	BillingSettledInProgressPrefix = "in_progress:"
+	BillingSettledCompletedPrefix  = "completed:"
 
-	DefaultBillingWaitTimeoutMs  = 1500
-	MinBillingWaitTimeoutMs      = 1000
-	MaxBillingWaitTimeoutMs      = 2000
-	DefaultFailoverFailWaitMs    = 250
-	MaxFailoverFailWaitMs        = 350
-	DisconnectGraceMaxMs         = 1000
-	DefaultRetailMarkup          = 1.1
-	BillingPendingTTL            = 24 * time.Hour
-	BillingPendingMaxAge         = 2 * time.Hour
-	BillingCompensateIntervalSec = 5
-	FailoverBillingModeUserPays  = "user_pays_cumulative"
+	DefaultBillingWaitTimeoutMs    = 1500
+	MinBillingWaitTimeoutMs        = 1000
+	MaxBillingWaitTimeoutMs        = 2000
+	DefaultFailoverFailWaitMs      = 250
+	MaxFailoverFailWaitMs          = 350
+	DisconnectGraceMaxMs           = 1000
+	DefaultRetailMarkup            = 1.1
+	DefaultMaxFallbackFloorCostUSD = 5.0
+	BillingPendingTTL              = 24 * time.Hour
+	BillingPendingLeaseTTL         = 60 * time.Second
+	BillingPendingMaxAge           = 2 * time.Hour
+	BillingCompensateIntervalSec   = 5
+	FailoverBillingModeUserPays    = "user_pays_cumulative"
 )
 
 var (
@@ -93,6 +97,7 @@ var (
 	inMemorySettledMu           sync.Mutex
 	inMemorySettledClaims       = make(map[string]inMemorySettledClaim)
 	inMemorySettledLastSweep    time.Time
+	billingPendingLeaseTTL      = BillingPendingLeaseTTL
 	compensatorStartOnce        sync.Once
 )
 
@@ -102,6 +107,39 @@ if redis.call("GET", KEYS[1]) == ARGV[1] then
 end
 return 0
 `
+
+const claimPendingSettlementLeaseLua = `
+local cur = redis.call("GET", KEYS[1])
+if not cur then
+	redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+	return {"acquired", ""}
+end
+if string.sub(cur, 1, #ARGV[3]) == ARGV[3] then
+	return {"in_progress", cur}
+end
+if string.sub(cur, 1, #ARGV[4]) == ARGV[4] then
+	return {"completed", cur}
+end
+return {"external", cur}
+`
+
+const completePendingSettlementLeaseLua = `
+local cur = redis.call("GET", KEYS[1])
+if cur and string.sub(cur, 1, #ARGV[3]) == ARGV[3] then
+	return 1
+end
+redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[2])
+return 1
+`
+
+type pendingSettlementLeaseState int
+
+const (
+	pendingLeaseAcquired pendingSettlementLeaseState = iota
+	pendingLeaseInProgress
+	pendingLeaseCompleted
+	pendingLeaseExternal
+)
 
 // SetBillingEvidenceRedisClientForTest overrides the Redis client used for 1R-Full
 // billing evidence operations and returns a restore callback.
@@ -204,6 +242,23 @@ func GetFailoverFailureWaitTimeout() time.Duration {
 		ms = MaxFailoverFailWaitMs
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+// GetMaxFallbackFloorQuota returns the upper bound for FallbackFloorQuota when
+// preConsumedQuota is 0 (trusted zero-preconsume users). It reads
+// ZZ_QUALITY_FAILOVER_MAX_ESTIMATED_COST_USD and defaults to $5.0 USD.
+func GetMaxFallbackFloorQuota() int {
+	maxCost := decimal.NewFromFloat(DefaultMaxFallbackFloorCostUSD)
+	if raw := strings.TrimSpace(os.Getenv("ZZ_QUALITY_FAILOVER_MAX_ESTIMATED_COST_USD")); raw != "" {
+		if parsed, err := decimal.NewFromString(raw); err == nil && parsed.IsPositive() {
+			maxCost = parsed
+		}
+	}
+	quota := common.QuotaFromDecimal(maxCost.Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
+	if quota <= 0 {
+		return common.MaxQuota
+	}
+	return quota
 }
 
 // GetDefaultRetailMarkup returns the default retail markup (reading
@@ -412,6 +467,9 @@ func ValidateBillingEvidence(raw []byte, expectedRequestID string) (*BillingEvid
 	}
 	if _, ok := billingEventStatuses[status]; !ok {
 		return nil, fmt.Errorf("unsupported status %q", status)
+	}
+	if status == "partial" && costFinalized {
+		return nil, errors.New("contradictory billing evidence: status \"partial\" cannot have cost_finalized=true")
 	}
 
 	var usageMap map[string]any
@@ -622,10 +680,11 @@ func ReleaseBillingSettlementIdempotency(rdb *redis.Client, reqID, eventID, atte
 // PendingBillingMeta stores minimal non-secret request-level context in Redis
 // for the narrow pending_evidence compensator (never stores plaintext TokenKey
 // and never scans SQL/CH tables).
-// FallbackFloorQuota persists the conservative locally computed delivery cost
-// (clamped to [0, PreConsumedQuota]) so 2h pending expiry settles safely instead
-// of confiscating PreConsumedQuota. Legacy Redis entries lacking this field
-// unmarshal as 0, safely refunding PreConsumedQuota on expiry.
+// FallbackFloorQuota persists the conservative locally computed delivery cost:
+// clamped to [0, PreConsumedQuota] when PreConsumedQuota > 0, or to
+// [0, GetMaxFallbackFloorQuota()] for trusted zero-preconsume users
+// (PreConsumedQuota <= 0). Legacy Redis entries lacking this field unmarshal
+// as 0, safely refunding PreConsumedQuota on expiry.
 type PendingBillingMeta struct {
 	RequestID          string  `json:"request_id"`
 	UserID             int     `json:"user_id"`
@@ -646,13 +705,13 @@ type PendingBillingMeta struct {
 }
 
 func clampFallbackFloorQuota(fallbackFloorQuota, preConsumedQuota int) int {
-	if fallbackFloorQuota <= 0 || preConsumedQuota <= 0 {
+	if fallbackFloorQuota <= 0 {
 		return 0
 	}
-	if fallbackFloorQuota > preConsumedQuota {
-		return preConsumedQuota
+	if preConsumedQuota > 0 {
+		return min(fallbackFloorQuota, preConsumedQuota)
 	}
-	return fallbackFloorQuota
+	return min(fallbackFloorQuota, GetMaxFallbackFloorQuota())
 }
 
 func EnqueuePendingBillingEvidence(rdb *redis.Client, meta PendingBillingMeta) error {
@@ -696,64 +755,162 @@ func removePendingBillingEntry(ctx context.Context, rdb *redis.Client, reqID str
 	_, _ = pipe.Exec(ctx)
 }
 
-func applyPendingQuotaDelta(meta PendingBillingMeta, actualQuota int) error {
-	delta := actualQuota - meta.PreConsumedQuota
-	if delta != 0 {
-		if meta.BillingSource == BillingSourceSubscription && meta.SubscriptionID > 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(meta.SubscriptionID, int64(delta)); err != nil {
-				return err
-			}
-		} else {
-			if delta > 0 {
-				if err := model.DecreaseUserQuota(meta.UserID, delta, false); err != nil {
-					return err
-				}
-			} else {
-				if err := model.IncreaseUserQuota(meta.UserID, -delta, false); err != nil {
-					return err
-				}
-			}
-		}
-		if !meta.IsPlayground && meta.TokenID > 0 {
-			if delta > 0 {
-				if err := model.DecreaseTokenQuotaById(meta.TokenID, delta); err != nil {
-					return err
-				}
-			} else {
-				if err := model.IncreaseTokenQuotaById(meta.TokenID, -delta); err != nil {
-					return err
-				}
-			}
-		}
-		if meta.UserID > 0 {
-			model.UpdateUserUsedQuota(meta.UserID, delta)
-		}
-		if meta.ChannelID > 0 {
-			model.UpdateChannelUsedQuota(meta.ChannelID, delta)
-		}
-		if common.DataExportEnabled {
-			username := meta.Username
-			if username == "" && meta.UserID > 0 {
-				username, _ = model.GetUsernameById(meta.UserID, false)
-			}
-			createdAt := meta.CreatedAtUnix
-			if createdAt <= 0 {
-				createdAt = common.GetTimestamp()
-			}
-			model.AdjustQuotaDataDelta(model.QuotaDataLogParams{
-				UserID:    meta.UserID,
-				Username:  username,
-				ModelName: meta.ModelName,
-				Quota:     delta,
-				CreatedAt: createdAt,
-				UseGroup:  meta.Group,
-				TokenID:   meta.TokenID,
-				ChannelID: meta.ChannelID,
-				NodeName:  common.NodeName,
-			})
-		}
+func formatPendingLeaseValue(leaseToken, eventID, attemptID string) string {
+	return BillingSettledInProgressPrefix + leaseToken + ":" + eventID + ":" + attemptID
+}
+
+func formatCompletedSettlementValue(settledQuota int, eventID, attemptID string) string {
+	return BillingSettledCompletedPrefix + strconv.Itoa(settledQuota) + ":" + eventID + ":" + attemptID
+}
+
+func parseCompletedSettlementQuota(val string) (int, bool) {
+	rest, ok := strings.CutPrefix(val, BillingSettledCompletedPrefix)
+	if !ok {
+		return 0, false
 	}
-	return nil
+	quotaStr, _, ok := strings.Cut(rest, ":")
+	if !ok {
+		return 0, false
+	}
+	quota, err := strconv.Atoi(quotaStr)
+	if err != nil {
+		return 0, false
+	}
+	return quota, true
+}
+
+func claimPendingSettlementLease(
+	ctx context.Context,
+	rdb *redis.Client,
+	reqID string,
+	leaseToken string,
+	eventID string,
+	attemptID string,
+) (pendingSettlementLeaseState, string, error) {
+	if rdb == nil || strings.TrimSpace(reqID) == "" {
+		return pendingLeaseAcquired, "", nil
+	}
+	leaseTTL := billingPendingLeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = BillingPendingLeaseTTL
+	}
+	leaseVal := formatPendingLeaseValue(leaseToken, eventID, attemptID)
+	res, err := rdb.Eval(
+		ctx,
+		claimPendingSettlementLeaseLua,
+		[]string{BillingSettledKeyPrefix + reqID},
+		leaseVal,
+		leaseTTL.Milliseconds(),
+		BillingSettledInProgressPrefix,
+		BillingSettledCompletedPrefix,
+	).StringSlice()
+	if err != nil {
+		return pendingLeaseInProgress, "", err
+	}
+	if len(res) < 2 {
+		return pendingLeaseInProgress, "", fmt.Errorf("unexpected pending settlement lease result: %v", res)
+	}
+	switch res[0] {
+	case "acquired":
+		return pendingLeaseAcquired, "", nil
+	case "in_progress":
+		return pendingLeaseInProgress, res[1], nil
+	case "completed":
+		return pendingLeaseCompleted, res[1], nil
+	default:
+		return pendingLeaseExternal, res[1], nil
+	}
+}
+
+func completePendingSettlementLease(
+	ctx context.Context,
+	rdb *redis.Client,
+	reqID string,
+	settledQuota int,
+	eventID string,
+	attemptID string,
+) error {
+	if rdb == nil || strings.TrimSpace(reqID) == "" {
+		return nil
+	}
+	completedVal := formatCompletedSettlementValue(settledQuota, eventID, attemptID)
+	return rdb.Eval(
+		ctx,
+		completePendingSettlementLeaseLua,
+		[]string{BillingSettledKeyPrefix + reqID},
+		completedVal,
+		BillingPendingTTL.Milliseconds(),
+		BillingSettledCompletedPrefix,
+	).Err()
+}
+
+func releasePendingSettlementLease(rdb *redis.Client, reqID, leaseToken, eventID, attemptID string) {
+	if rdb == nil || strings.TrimSpace(reqID) == "" {
+		return
+	}
+	leaseVal := formatPendingLeaseValue(leaseToken, eventID, attemptID)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := rdb.Eval(ctx, releaseBillingIdempotencyLua, []string{BillingSettledKeyPrefix + reqID}, leaseVal).Err()
+	if err != nil && !errors.Is(err, redis.Nil) {
+		common.SysError(fmt.Sprintf("release pending settlement lease failed for request_id=%s: %v", reqID, err))
+	}
+}
+
+func applyPendingQuotaDelta(meta PendingBillingMeta, actualQuota int) error {
+	_, err := applyPendingQuotaDeltaWithReceipt(meta, meta.RequestID, "", "", actualQuota)
+	return err
+}
+
+func applyPendingQuotaDeltaWithReceipt(
+	meta PendingBillingMeta,
+	reqID string,
+	eventID string,
+	attemptID string,
+	actualQuota int,
+) (model.PendingBillingQuotaDeltaResult, error) {
+	if strings.TrimSpace(reqID) == "" {
+		reqID = strings.TrimSpace(meta.RequestID)
+	}
+	delta := actualQuota - meta.PreConsumedQuota
+	txRes, err := model.ApplyPendingBillingQuotaDeltaTxWithReceipt(model.PendingBillingQuotaDeltaParams{
+		RequestID:      reqID,
+		EventID:        eventID,
+		AttemptID:      attemptID,
+		SettledQuota:   actualQuota,
+		UserID:         meta.UserID,
+		TokenID:        meta.TokenID,
+		ChannelID:      meta.ChannelID,
+		IsPlayground:   meta.IsPlayground,
+		IsSubscription: meta.BillingSource == BillingSourceSubscription && meta.SubscriptionID > 0,
+		SubscriptionID: meta.SubscriptionID,
+		Delta:          delta,
+	})
+	if err != nil {
+		return txRes, err
+	}
+	if !txRes.AlreadySettled && delta != 0 && common.DataExportEnabled {
+		username := meta.Username
+		if username == "" && meta.UserID > 0 {
+			username, _ = model.GetUsernameById(meta.UserID, false)
+		}
+		createdAt := meta.CreatedAtUnix
+		if createdAt <= 0 {
+			createdAt = common.GetTimestamp()
+		}
+		model.AdjustQuotaDataDelta(model.QuotaDataLogParams{
+			UserID:    meta.UserID,
+			Username:  username,
+			ModelName: meta.ModelName,
+			Quota:     delta,
+			CreatedAt: createdAt,
+			UseGroup:  meta.Group,
+			TokenID:   meta.TokenID,
+			ChannelID: meta.ChannelID,
+			NodeName:  common.NodeName,
+		})
+	}
+	return txRes, nil
 }
 
 func updatePendingConsumeLog(reqID string, quota int, fields map[string]any) error {
@@ -777,24 +934,67 @@ func settlePendingEntry(
 ) bool {
 	quotaToRecord := targetQuota
 	if !meta.QuotaSettled {
-		alreadySettled, idempErr := ClaimBillingSettlementIdempotency(rdb, reqID, eventID, attemptID)
-		if idempErr != nil {
-			common.SysError(fmt.Sprintf("%s idempotency check failed for request_id=%s: %v", logPrefix, reqID, idempErr))
+		leaseToken := common.GetUUID()
+		leaseState, existingVal, leaseErr := claimPendingSettlementLease(ctx, rdb, reqID, leaseToken, eventID, attemptID)
+		if leaseErr != nil {
+			common.SysError(fmt.Sprintf("%s lease check failed for request_id=%s: %v", logPrefix, reqID, leaseErr))
 			return false
 		}
-		if alreadySettled {
-			removePendingBillingEntry(ctx, rdb, reqID)
+		switch leaseState {
+		case pendingLeaseInProgress:
+			// Another worker holds the active short lease (or crashed before
+			// DB commit); defer to a later tick without deleting pending state.
 			return false
-		}
-		if err := applyPendingQuotaDelta(meta, targetQuota); err != nil {
-			ReleaseBillingSettlementIdempotency(rdb, reqID, eventID, attemptID)
-			common.SysError(fmt.Sprintf("%s quota delta failed for request_id=%s: %v", logPrefix, reqID, err))
-			return false
-		}
-		meta.QuotaSettled = true
-		meta.SettledQuota = targetQuota
-		if err := updatePendingBillingMeta(ctx, rdb, meta); err != nil {
-			common.SysError(fmt.Sprintf("%s failed to persist quota_settled state for request_id=%s: %v", logPrefix, reqID, err))
+		case pendingLeaseCompleted:
+			if parsedQuota, ok := parseCompletedSettlementQuota(existingVal); ok {
+				quotaToRecord = parsedQuota
+			} else if receipt, found, receiptErr := model.GetPendingBillingSettlement(reqID); receiptErr != nil {
+				common.SysError(fmt.Sprintf("%s failed to read settlement receipt for request_id=%s: %v", logPrefix, reqID, receiptErr))
+				return false
+			} else if found {
+				quotaToRecord = int(receipt.SettledQuota)
+			}
+			meta.QuotaSettled = true
+			meta.SettledQuota = quotaToRecord
+			if err := updatePendingBillingMeta(ctx, rdb, meta); err != nil {
+				common.SysError(fmt.Sprintf("%s failed to persist quota_settled state for request_id=%s: %v", logPrefix, reqID, err))
+			}
+		case pendingLeaseExternal:
+			receipt, found, receiptErr := model.GetPendingBillingSettlement(reqID)
+			if receiptErr != nil {
+				common.SysError(fmt.Sprintf("%s failed to check settlement receipt for request_id=%s: %v", logPrefix, reqID, receiptErr))
+				return false
+			}
+			if !found {
+				// Settled outside the compensator (synchronous path already updated quota and consume log).
+				removePendingBillingEntry(ctx, rdb, reqID)
+				return false
+			}
+			quotaToRecord = int(receipt.SettledQuota)
+			if err := completePendingSettlementLease(ctx, rdb, reqID, quotaToRecord, eventID, attemptID); err != nil {
+				common.SysError(fmt.Sprintf("%s failed to promote completed state for request_id=%s: %v", logPrefix, reqID, err))
+			}
+			meta.QuotaSettled = true
+			meta.SettledQuota = quotaToRecord
+			if err := updatePendingBillingMeta(ctx, rdb, meta); err != nil {
+				common.SysError(fmt.Sprintf("%s failed to persist quota_settled state for request_id=%s: %v", logPrefix, reqID, err))
+			}
+		case pendingLeaseAcquired:
+			txRes, err := applyPendingQuotaDeltaWithReceipt(meta, reqID, eventID, attemptID, targetQuota)
+			if err != nil {
+				releasePendingSettlementLease(rdb, reqID, leaseToken, eventID, attemptID)
+				common.SysError(fmt.Sprintf("%s quota delta failed for request_id=%s: %v", logPrefix, reqID, err))
+				return false
+			}
+			quotaToRecord = txRes.SettledQuota
+			if err := completePendingSettlementLease(ctx, rdb, reqID, quotaToRecord, eventID, attemptID); err != nil {
+				common.SysError(fmt.Sprintf("%s failed to mark settlement completed for request_id=%s: %v", logPrefix, reqID, err))
+			}
+			meta.QuotaSettled = true
+			meta.SettledQuota = quotaToRecord
+			if err := updatePendingBillingMeta(ctx, rdb, meta); err != nil {
+				common.SysError(fmt.Sprintf("%s failed to persist quota_settled state for request_id=%s: %v", logPrefix, reqID, err))
+			}
 		}
 	} else {
 		quotaToRecord = meta.SettledQuota
@@ -824,7 +1024,11 @@ func settleExpiredPendingBilling(ctx context.Context, rdb *redis.Client, reqID s
 	}
 	ok := settlePendingEntry(ctx, rdb, reqID, meta, "expired_fallback", "expiry", fallbackQuota, fields, "pending_evidence expiry")
 	if ok {
-		common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (refunded=%d)", reqID, fallbackQuota, meta.PreConsumedQuota-fallbackQuota))
+		if fallbackQuota > meta.PreConsumedQuota {
+			common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (charged=%d)", reqID, fallbackQuota, fallbackQuota-meta.PreConsumedQuota))
+		} else {
+			common.SysError(fmt.Sprintf("pending_evidence exceeded max age for request_id=%s: settled at fallback_floor_quota=%d (refunded=%d)", reqID, fallbackQuota, meta.PreConsumedQuota-fallbackQuota))
+		}
 	}
 	return ok
 }
@@ -833,6 +1037,7 @@ func settleExpiredPendingBilling(ctx context.Context, rdb *redis.Client, reqID s
 // zz:billing:pending, settling finalized late evidence in-place on the single
 // type=2 log row with zero type=3 rows and zero full-table scans.
 func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) int {
+	model.ResyncDirtyPendingBillingCaches(ctx)
 	if rdb == nil {
 		return 0
 	}
@@ -978,6 +1183,9 @@ func ProcessPendingBillingEvidenceOnce(ctx context.Context, rdb *redis.Client) i
 // compensator goroutine for pending_evidence rows.
 func StartPendingBillingCompensator() {
 	compensatorStartOnce.Do(func() {
+		if err := model.EnsurePendingBillingSettlementTable(); err != nil {
+			common.SysError(fmt.Sprintf("failed to ensure pending billing settlement table: %v", err))
+		}
 		intervalSec := BillingCompensateIntervalSec
 		if raw := strings.TrimSpace(os.Getenv("ZZ_BILLING_COMPENSATE_INTERVAL_SEC")); raw != "" {
 			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
@@ -990,6 +1198,7 @@ func StartPendingBillingCompensator() {
 			for range ticker.C {
 				rdb := GetBillingEvidenceRedisClient()
 				if rdb == nil {
+					model.ResyncDirtyPendingBillingCaches(context.Background())
 					continue
 				}
 				ProcessPendingBillingEvidenceOnce(context.Background(), rdb)

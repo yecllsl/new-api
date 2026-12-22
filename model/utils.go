@@ -87,6 +87,12 @@ func batchUpdate() {
 		batchUpdateLocks[i].Unlock()
 	}
 
+	failedCount := 0
+	requeuedCount := 0
+	tokenFailed := 0
+	channelFailed := 0
+	userFailed := 0
+
 	for i, store := range stores {
 		if i == BatchUpdateTypeUserQuota || i == BatchUpdateTypeUsedQuota || i == BatchUpdateTypeRequestCount {
 			continue
@@ -94,12 +100,30 @@ func batchUpdate() {
 		for key, value := range store {
 			switch i {
 			case BatchUpdateTypeTokenQuota:
-				err := increaseTokenQuota(key, value)
-				if err != nil {
+				if value == 0 {
+					continue
+				}
+				if err := increaseTokenQuota(key, value); err != nil {
+					failedCount++
+					tokenFailed++
 					common.SysLog(common.LogText("failed to batch update token quota: %s", err.Error()))
+					if !errors.Is(err, gorm.ErrRecordNotFound) {
+						addNewRecord(BatchUpdateTypeTokenQuota, key, value)
+						requeuedCount++
+					}
 				}
 			case BatchUpdateTypeChannelUsedQuota:
-				updateChannelUsedQuota(key, value)
+				if value == 0 {
+					continue
+				}
+				if err := updateChannelUsedQuota(key, value); err != nil {
+					failedCount++
+					channelFailed++
+					if !errors.Is(err, gorm.ErrRecordNotFound) {
+						addNewRecord(BatchUpdateTypeChannelUsedQuota, key, value)
+						requeuedCount++
+					}
+				}
 			}
 		}
 	}
@@ -119,7 +143,35 @@ func batchUpdate() {
 		userIDs[key] = struct{}{}
 	}
 	for key := range userIDs {
-		updateUserQuotaUsedQuotaAndRequestCount(key, userQuotaStore[key], usedQuotaStore[key], requestCountStore[key])
+		quotaDelta := userQuotaStore[key]
+		usedQuotaDelta := usedQuotaStore[key]
+		requestCountDelta := requestCountStore[key]
+		if err := updateUserQuotaUsedQuotaAndRequestCount(key, quotaDelta, usedQuotaDelta, requestCountDelta); err != nil {
+			failedCount++
+			userFailed++
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				requeuedAny := false
+				if quotaDelta != 0 {
+					addNewRecord(BatchUpdateTypeUserQuota, key, quotaDelta)
+					requeuedAny = true
+				}
+				if usedQuotaDelta != 0 {
+					addNewRecord(BatchUpdateTypeUsedQuota, key, usedQuotaDelta)
+					requeuedAny = true
+				}
+				if requestCountDelta != 0 {
+					addNewRecord(BatchUpdateTypeRequestCount, key, requestCountDelta)
+					requeuedAny = true
+				}
+				if requeuedAny {
+					requeuedCount++
+				}
+			}
+		}
+	}
+	if failedCount > 0 {
+		common.SysError(common.LogText("batch update completed with errors: failed=%d requeued=%d token_failed=%d channel_failed=%d user_failed=%d",
+			failedCount, requeuedCount, tokenFailed, channelFailed, userFailed))
 	}
 	common.SysLog(common.LogText("batch update finished"))
 }

@@ -16,17 +16,37 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 
+import { getKeySelectionCapabilities } from './api'
 import { ApiKeysDialogs } from './components/api-keys-dialogs'
 import { ApiKeysPrimaryButtons } from './components/api-keys-primary-buttons'
 import { ApiKeysProvider } from './components/api-keys-provider'
 import { ApiKeysTable } from './components/api-keys-table'
+import { writeCachedKeySelectionCapabilities } from './lib/key-selection'
 
 export function ApiKeys() {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
+
+  useEffect(() => {
+    void queryClient.prefetchQuery({
+      queryKey: ['key-selection-capabilities'],
+      queryFn: async () => {
+        const capabilities = await getKeySelectionCapabilities()
+        writeCachedKeySelectionCapabilities(capabilities)
+        return capabilities
+      },
+      staleTime: 60_000,
+      retry: false,
+      meta: { errorToast: false },
+    })
+  }, [queryClient])
+
   return (
     <ApiKeysProvider>
       <SectionPageLayout fixedContent>
