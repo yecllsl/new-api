@@ -739,7 +739,12 @@ func (s *GeminiToChatStreamState) terminalChunk(model string) *dto.ChatCompletio
 }
 
 func geminiResponseToolCall(item *dto.GeminiPart) *dto.ToolCallResponse {
-	argsBytes, err := kitutil.Marshal(item.FunctionCall.Arguments)
+	// Gemini can omit args on a no-argument call. Chat expects an object.
+	args := item.FunctionCall.Arguments
+	if args == nil {
+		args = map[string]any{}
+	}
+	argsBytes, err := kitutil.Marshal(args)
 	if err != nil {
 		return nil
 	}
