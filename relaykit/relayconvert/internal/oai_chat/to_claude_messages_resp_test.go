@@ -662,3 +662,90 @@ func TestClaudeParallelToolsAnnounceInReadyOrder(t *testing.T) {
 	assert.Equal(t, "{}", *last[1].Delta.PartialJson)
 	assert.ElementsMatch(t, []int{0, 1}, []int{last[2].GetIndex(), last[3].GetIndex()})
 }
+
+func TestStreamResponseOpenAI2ClaudeLiteLLMEmptyDeltaUsageTrailer(t *testing.T) {
+	info := &convmeta.Values{}
+	state := info.EnsureClaudeConvertInfo()
+	stop := "stop"
+
+	chunks := []*dto.ChatCompletionsStreamResponse{
+		{
+			Id:    "chat-litellm",
+			Model: "claude-opus-4-6-mock",
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Index: 0,
+				Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+					ReasoningContent: ptr("think"),
+				},
+			}},
+		},
+		{
+			Id:    "chat-litellm",
+			Model: "claude-opus-4-6-mock",
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Index: 0,
+				Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+					Content: ptr("answer"),
+				},
+			}},
+		},
+		{
+			Id:    "chat-litellm",
+			Model: "claude-opus-4-6-mock",
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Index:        0,
+				Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
+				FinishReason: &stop,
+			}},
+		},
+		{
+			Id:    "chat-litellm",
+			Model: "claude-opus-4-6-mock",
+			Choices: []dto.ChatCompletionsStreamResponseChoice{{
+				Index: 0,
+				Delta: dto.ChatCompletionsStreamResponseChoiceDelta{},
+			}},
+			Usage: &dto.Usage{
+				PromptTokens:     11,
+				CompletionTokens: 4,
+				TotalTokens:      15,
+			},
+		},
+	}
+
+	var events []*dto.ClaudeResponse
+	for _, chunk := range chunks {
+		events = append(events, StreamResponseOpenAI2Claude(chunk, info)...)
+	}
+
+	var eventTypes []string
+	for _, ev := range events {
+		eventTypes = append(eventTypes, ev.Type)
+	}
+	assert.Equal(t, []string{
+		"message_start",
+		"content_block_start",
+		"content_block_delta",
+		"content_block_stop",
+		"content_block_start",
+		"content_block_delta",
+		"content_block_stop",
+		"message_delta",
+		"message_stop",
+	}, eventTypes)
+	require.NotNil(t, events[1].ContentBlock)
+	assert.Equal(t, 0, events[1].GetIndex())
+	assert.Equal(t, "thinking", events[1].ContentBlock.Type)
+	assert.Equal(t, 0, events[3].GetIndex())
+	require.NotNil(t, events[4].ContentBlock)
+	assert.Equal(t, 1, events[4].GetIndex())
+	assert.Equal(t, "text", events[4].ContentBlock.Type)
+	assert.Equal(t, 1, events[6].GetIndex())
+	require.NotNil(t, events[7].Delta)
+	require.NotNil(t, events[7].Delta.StopReason)
+	assert.Equal(t, "end_turn", *events[7].Delta.StopReason)
+	require.NotNil(t, events[7].Usage)
+	assert.Equal(t, 11, events[7].Usage.InputTokens)
+	assert.Equal(t, 4, events[7].Usage.OutputTokens)
+	assert.True(t, state.Done)
+}

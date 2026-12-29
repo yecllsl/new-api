@@ -172,3 +172,51 @@ func TestOaiStreamHandlerClaudeUsageBetweenDeltas(t *testing.T) {
 	assert.Contains(t, tail, `"cache_read_input_tokens":5`)
 	assert.Contains(t, tail, `"output_tokens":4`)
 }
+
+func TestOaiStreamHandlerClaudeLiteLLMEmptyDeltaUsageTrailer(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	body := strings.Join([]string{
+		`data: {"id":"chat-litellm","model":"claude-opus-4-6-mock","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"step 1"}}]}`,
+		`data: {"id":"chat-litellm","model":"claude-opus-4-6-mock","choices":[{"index":0,"delta":{"content":"final answer"}}]}`,
+		`data: {"id":"chat-litellm","model":"claude-opus-4-6-mock","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`data: {"id":"chat-litellm","model":"claude-opus-4-6-mock","choices":[{"index":0,"delta":{}}],"usage":{"prompt_tokens":11,"completion_tokens":4,"total_tokens":15}}`,
+		"data: [DONE]",
+		"",
+	}, "\n\n")
+	c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info.RelayFormat = types.RelayFormatClaude
+
+	usage, apiErr := OaiStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, usage)
+	assert.Equal(t, 11, usage.PromptTokens)
+	assert.Equal(t, 4, usage.CompletionTokens)
+
+	got := recorder.Body.String()
+	var events []string
+	for line := range strings.SplitSeq(got, "\n") {
+		if event, ok := strings.CutPrefix(line, "event: "); ok {
+			events = append(events, event)
+		}
+	}
+	assert.Equal(t, []string{
+		"message_start",
+		"content_block_start",
+		"content_block_delta",
+		"content_block_stop",
+		"content_block_start",
+		"content_block_delta",
+		"content_block_stop",
+		"message_delta",
+		"message_stop",
+	}, events)
+	_, delta, ok := strings.Cut(got, "event: message_delta\n")
+	require.True(t, ok)
+	assert.Contains(t, delta, `"stop_reason":"end_turn"`)
+	assert.Contains(t, delta, `"input_tokens":11`)
+	assert.Contains(t, delta, `"output_tokens":4`)
+}
