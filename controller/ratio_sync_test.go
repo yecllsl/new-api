@@ -149,3 +149,26 @@ func TestPricingSyncCompleteSourcesAndArrayFormats(t *testing.T) {
 	assert.NotContains(t, response.Data.Prices, "sync-invalid-expression")
 	assert.NotContains(t, response.Data.Differences, "sync-already")
 }
+
+func TestBuildDifferencesExemptsBuiltinOfficial37Point5Model(t *testing.T) {
+	diff := buildDifferences(map[string]any{}, []struct {
+		name string
+		data map[string]any
+	}{
+		{
+			name: "upstream",
+			data: map[string]any{
+				"model_ratio": map[string]float64{
+					"gpt-4.5-preview":  37.5,
+					"unpriced-unknown": 37.5,
+				},
+				"completion_ratio": map[string]float64{
+					"gpt-4.5-preview":  1.0,
+					"unpriced-unknown": 1.0,
+				},
+			},
+		},
+	})
+	assert.True(t, diff["gpt-4.5-preview"]["model_ratio"].Confidence["upstream"], "built-in official gpt-4.5-preview must stay trusted")
+	assert.False(t, diff["unpriced-unknown"]["model_ratio"].Confidence["upstream"], "non-builtin 37.5/1.0 fallback tuple must remain untrusted")
+}

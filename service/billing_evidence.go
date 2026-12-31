@@ -982,6 +982,21 @@ func settlePendingEntry(
 		case pendingLeaseAcquired:
 			txRes, err := applyPendingQuotaDeltaWithReceipt(meta, reqID, eventID, attemptID, targetQuota)
 			if err != nil {
+				if errors.Is(err, model.ErrSubscriptionQuotaExceeded) {
+					quotaToRecord = meta.PreConsumedQuota
+					fields["billing_status"] = "subscription_quota_exceeded"
+					fields["requested_quota"] = targetQuota
+					if err := completePendingSettlementLease(ctx, rdb, reqID, quotaToRecord, eventID, attemptID); err != nil {
+						common.SysError(fmt.Sprintf("%s failed to mark subscription_quota_exceeded completed for request_id=%s: %v", logPrefix, reqID, err))
+					}
+					meta.QuotaSettled = true
+					meta.SettledQuota = quotaToRecord
+					if err := updatePendingBillingMeta(ctx, rdb, meta); err != nil {
+						common.SysError(fmt.Sprintf("%s failed to persist quota_settled state for request_id=%s: %v", logPrefix, reqID, err))
+					}
+					common.SysError(fmt.Sprintf("%s subscription quota exceeded for request_id=%s; keeping three ledgers at pre_consumed=%d (requested=%d): %v", logPrefix, reqID, meta.PreConsumedQuota, targetQuota, err))
+					break
+				}
 				releasePendingSettlementLease(rdb, reqID, leaseToken, eventID, attemptID)
 				common.SysError(fmt.Sprintf("%s quota delta failed for request_id=%s: %v", logPrefix, reqID, err))
 				return false

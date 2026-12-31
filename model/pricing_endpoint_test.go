@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -291,4 +292,15 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 	CacheUpdateChannel(channel)
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
+}
+
+func TestEffectiveModelPricingDoesNotInject37Point5Fallback(t *testing.T) {
+	oldSelfUse := operation_setting.SelfUseModeEnabled
+	operation_setting.SelfUseModeEnabled = true
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = oldSelfUse })
+
+	values := defaultPricingMaps()
+	effective := effectiveModelPricing(values, "unpriced-b2-preview-model")
+	_, hasRatio := effective["ModelRatio"]
+	assert.False(t, hasRatio, "unpriced model must not get synthetic 37.5 ModelRatio in effectiveModelPricing")
 }

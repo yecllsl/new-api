@@ -17,6 +17,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	roottypes "github.com/QuantumNous/new-api/types"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -1137,4 +1138,132 @@ func TestNA3_DisconnectCaseCClampsFallbackFloor(t *testing.T) {
 		assert.Equal(t, "disconnect_partial", res2.BillingStatus)
 		assert.Equal(t, 1, res2.Quota)
 	})
+}
+
+func TestSubscriptionPostConsumeRejectedByAmountTotalKeepsThreeLedgersConsistent(t *testing.T) {
+	db, _, _ := setup1RTestDBAndRedis(t)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionPreConsumeRecord{}))
+
+	user := &model.User{
+		Username: "u-b2-sub-df12",
+		AffCode:  "aff-b2-df12",
+		Quota:    100000,
+		Status:   common.UserStatusEnabled,
+		Setting:  `{"billing_preference":"subscription_only"}`,
+	}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{
+		UserId:         user.Id,
+		Key:            "sk-b2-sub-df12",
+		Name:           "tok-b2-df12",
+		RemainQuota:    100000,
+		UsedQuota:      0,
+		UnlimitedQuota: false,
+		Status:         common.TokenStatusEnabled,
+	}
+	require.NoError(t, db.Create(token).Error)
+	ch := &model.Channel{
+		Name:   "ch-b2-df12",
+		Key:    "k",
+		Type:   1,
+		Status: common.ChannelStatusEnabled,
+		Group:  "default",
+		Models: "gpt-5",
+	}
+	require.NoError(t, db.Create(ch).Error)
+	now := model.GetDBTimestamp()
+	plan := &model.SubscriptionPlan{
+		Title:               "b2-df12-plan",
+		DurationUnit:        model.SubscriptionDurationDay,
+		DurationValue:       1,
+		TotalAmount:         1000,
+		AllowWalletOverflow: common.GetPointer(false),
+	}
+	require.NoError(t, db.Create(plan).Error)
+	sub := &model.UserSubscription{
+		UserId:              user.Id,
+		PlanId:              plan.Id,
+		AmountTotal:         1000,
+		AmountUsed:          600,
+		StartTime:           now - 60,
+		EndTime:             now + 86400,
+		Status:              "active",
+		AllowWalletOverflow: false,
+	}
+	require.NoError(t, db.Create(sub).Error)
+
+	reqID := "req-b2-df12-1"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Set(common.RequestIdKey, reqID)
+	c.Set("token_name", token.Name)
+	c.Set("token_quota", token.RemainQuota)
+	c.Set("username", user.Username)
+
+	ri := &relaycommon.RelayInfo{
+		RequestId:       reqID,
+		UserId:          user.Id,
+		TokenId:         token.Id,
+		TokenKey:        token.Key,
+		OriginModelName: "gpt-5",
+		UsingGroup:      "default",
+		RelayFormat:     types.RelayFormatOpenAI,
+		RelayMode:       relayconstant.RelayModeChatCompletions,
+		StartTime:       time.Now(),
+		UserSetting:     dto.UserSetting{BillingPreference: "subscription_only"},
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: ch.Id},
+		PriceData: roottypes.PriceData{
+			ModelRatio:      1.0,
+			CompletionRatio: 1.0,
+			GroupRatioInfo:  roottypes.GroupRatioInfo{GroupRatio: 1.0},
+		},
+	}
+
+	require.Nil(t, PreConsumeBilling(c, 300, ri))
+	// Pre-consume holds 300: sub.AmountUsed = 900, remain = 100.
+	// Actual usage is 500 (delta = +200), which exceeds AmountTotal=1000.
+	PostTextConsumeQuota(c, ri, &dto.Usage{PromptTokens: 200, CompletionTokens: 300, TotalTokens: 500}, nil)
+
+	var gotUser model.User
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	var gotToken model.Token
+	require.NoError(t, db.First(&gotToken, token.Id).Error)
+	var gotSub model.UserSubscription
+	require.NoError(t, db.First(&gotSub, sub.Id).Error)
+	var gotLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqID).First(&gotLog).Error)
+
+	subDelta := gotSub.AmountUsed - 600
+	assert.Equal(t, int64(300), subDelta, "rejected delta must leave subscription at pre-consumed level")
+	assert.Equal(t, 100000, gotUser.Quota, "wallet quota must remain untouched for subscription_only")
+	assert.Equal(t, int(subDelta), gotUser.UsedQuota, "user.used_quota must match subscription delta")
+	assert.Equal(t, int(subDelta), gotToken.UsedQuota, "token.used_quota must match subscription delta")
+	assert.Equal(t, 100000-int(subDelta), gotToken.RemainQuota, "token.remain_quota must match subscription delta")
+	assert.Equal(t, int(subDelta), gotLog.Quota, "consume log quota must match settled three-ledger delta")
+
+	// Also verify synchronous Refund restores pre-consume immediately before returning.
+	reqID2 := "req-b2-sync-refund"
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c2.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c2.Set(common.RequestIdKey, reqID2)
+	c2.Set("token_name", token.Name)
+	c2.Set("token_quota", gotToken.RemainQuota)
+	ri2 := &relaycommon.RelayInfo{
+		RequestId:       reqID2,
+		UserId:          user.Id,
+		TokenId:         token.Id,
+		TokenKey:        token.Key,
+		OriginModelName: "gpt-5",
+		UsingGroup:      "default",
+		UserSetting:     dto.UserSetting{BillingPreference: "subscription_only"},
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: ch.Id},
+	}
+	require.Nil(t, PreConsumeBilling(c2, 50, ri2))
+	ri2.Billing.Refund(c2)
+	var afterSub model.UserSubscription
+	require.NoError(t, db.First(&afterSub, sub.Id).Error)
+	var afterTok model.Token
+	require.NoError(t, db.First(&afterTok, token.Id).Error)
+	assert.Equal(t, gotSub.AmountUsed, afterSub.AmountUsed, "sync Refund must restore subscription immediately")
+	assert.Equal(t, gotToken.RemainQuota, afterTok.RemainQuota, "sync Refund must restore token remain_quota immediately")
 }

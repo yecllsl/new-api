@@ -332,14 +332,24 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		reason.Error(),
 	))
 
-	// 调整资金来源
-	if err := taskAdjustFunding(task, quotaDelta); err != nil {
-		logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, err.Error()))
-		return
+	// 调整资金来源（订阅路径与令牌额度在同一事务内原子提交）
+	if taskIsSubscription(task) {
+		tokenKey := ""
+		if task.PrivateData.TokenId > 0 && common.RedisEnabled {
+			tokenKey = resolveTokenKey(ctx, task.PrivateData.TokenId, task.TaskID)
+		}
+		if err := model.PostConsumeSubscriptionAndTokenDelta(task.PrivateData.SubscriptionId, task.PrivateData.TokenId, tokenKey, false, int64(quotaDelta)); err != nil {
+			logger.LogError(ctx, common.LogText("failed to adjust subscription and token for the difference, task %s: %s", task.TaskID, err.Error()))
+			return
+		}
+	} else {
+		if err := taskAdjustFunding(task, quotaDelta); err != nil {
+			logger.LogError(ctx, common.LogText("failed to adjust funding for the difference, task %s: %s", task.TaskID, err.Error()))
+			return
+		}
+		// 调整令牌额度
+		taskAdjustTokenQuota(ctx, task, quotaDelta)
 	}
-
-	// 调整令牌额度
-	taskAdjustTokenQuota(ctx, task, quotaDelta)
 
 	task.Quota = actualQuota
 	if err := task.UpdateQuota(); err != nil {

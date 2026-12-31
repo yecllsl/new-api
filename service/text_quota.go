@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"math"
 	"sort"
 	"strings"
@@ -472,10 +473,22 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		}
 	}
 
-	if summary.UpstreamBilling != nil {
-		if summary.UpstreamBilling.AlreadySettled {
-			return
+	if summary.UpstreamBilling != nil && summary.UpstreamBilling.AlreadySettled {
+		return
+	}
+
+	requestedQuota := summary.Quota
+	subSettleRejected := false
+	settleErr := SettleBilling(ctx, relayInfo, summary.Quota)
+	if settleErr != nil {
+		logger.LogError(ctx, common.LogText("error settling billing: %s", settleErr.Error()))
+		if errors.Is(settleErr, model.ErrSubscriptionQuotaExceeded) {
+			subSettleRejected = true
+			summary.Quota = heldPreConsumedQuota(relayInfo)
 		}
+	}
+
+	if summary.UpstreamBilling != nil {
 		if summary.Quota > 0 {
 			model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 			model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
@@ -490,10 +503,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	} else {
 		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
 		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
-	}
-
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, common.LogText("error settling billing: %s", err.Error()))
 	}
 
 	logModel := summary.ModelName
@@ -518,6 +527,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetPublic("usage_semantic", "anthropic")
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	if subSettleRejected {
+		other.SetAdmin("subscription_settle_rejected", true)
+		other.SetAdmin("requested_quota", requestedQuota)
+		other.SetAdmin("settle_error", settleErr.Error())
 	}
 	appendUsageBillingPathForLog(other, common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens), originUsage)
 	extraContent = AppendUpstreamCostLogInfo(other, relayInfo, summary, extraContent)

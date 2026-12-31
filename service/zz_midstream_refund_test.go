@@ -1091,3 +1091,58 @@ func TestProcessPendingBillingEvidenceOnce_BlocksStaleLateZeroCostFailedEvidence
 	require.NoError(t, common.Unmarshal([]byte(updatedLog.Other), &other))
 	assert.Equal(t, "anomaly_blocked", other["billing_status"])
 }
+
+func TestPostAudioConsumeQuota_UpstreamStreamFailureReleasesPreConsume(t *testing.T) {
+	db, _, _ := setup1RTestDBAndRedis(t)
+	user := &model.User{Username: "u-audio-fail", AffCode: "aff-audio-fail", Quota: 50000, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(user).Error)
+	token := &model.Token{UserId: user.Id, Key: "sk-audio-fail", Name: "tok-audio-fail", RemainQuota: 50000, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(token).Error)
+
+	reqID := "req-audio-stream-fail-1"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Set(common.RequestIdKey, reqID)
+	c.Set("token_name", token.Name)
+	c.Set("username", user.Username)
+
+	ss := relaycommon.NewStreamStatus()
+	ss.MarkFailed("server_error", "api_error", 500)
+	ss.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	ss.RequireTerminal()
+
+	ri := &relaycommon.RelayInfo{
+		RequestId:       reqID,
+		UserId:          user.Id,
+		TokenId:         token.Id,
+		TokenKey:        token.Key,
+		OriginModelName: "gpt-4o-audio-preview",
+		UsingGroup:      "default",
+		RelayFormat:     types.RelayFormatOpenAIResponses,
+		RelayMode:       relayconstant.RelayModeResponses,
+		IsStream:        true,
+		StartTime:       time.Now(),
+		StreamStatus:    ss,
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: 31},
+		PriceData: roottypes.PriceData{
+			ModelRatio: 1.5, CompletionRatio: 3.0,
+			GroupRatioInfo: roottypes.GroupRatioInfo{GroupRatio: 1},
+		},
+	}
+	require.Nil(t, PreConsumeBilling(c, 5000, ri))
+	PostAudioConsumeQuota(c, ri, &dto.Usage{PromptTokens: 200, CompletionTokens: 100, TotalTokens: 300}, nil)
+
+	var gotUser model.User
+	require.NoError(t, db.First(&gotUser, user.Id).Error)
+	assert.Equal(t, 50000, gotUser.Quota)
+	assert.Equal(t, 0, gotUser.UsedQuota)
+	var gotToken model.Token
+	require.NoError(t, db.First(&gotToken, token.Id).Error)
+	assert.Equal(t, 50000, gotToken.RemainQuota)
+	var gotLog model.Log
+	require.NoError(t, db.Where("request_id = ?", reqID).First(&gotLog).Error)
+	assert.Equal(t, 0, gotLog.Quota)
+	var other map[string]any
+	require.NoError(t, common.Unmarshal([]byte(gotLog.Other), &other))
+	assert.Equal(t, "upstream_error_refunded", other["billing_status"])
+}

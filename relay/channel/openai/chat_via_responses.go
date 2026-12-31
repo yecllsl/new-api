@@ -354,13 +354,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	info.StreamStatus.RequireTerminal()
 
 	if streamErr != nil {
-		if !upstreamFailed || state.UsageText() == "" {
+		if !upstreamFailed || (state.UsageText() == "" && !c.Writer.Written()) {
 			return nil, streamErr
 		}
-		// The upstream failed after output reached the client: bill the
-		// delivered output (upstream usage when reported, otherwise the
-		// estimate) and send the client the same error the failed request
-		// path writes. stream_status already records the failure.
+		// The upstream failed after streaming began: emit a clean SSE error frame
+		// (without [DONE]) and delegate pre-consume release/settlement to
+		// StreamStatus in PostTextConsumeQuota.
 		usage := relayconvert.UsageFromResponsesUsage(failedUsage)
 		if usage.TotalTokens == 0 {
 			usage = state.Usage()
@@ -368,9 +367,6 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if usage == nil || usage.TotalTokens == 0 {
 			usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		} else if usage.CompletionTokens == 0 || usage.PromptTokens == 0 {
-			// As in the native Responses accumulator, reported usage that
-			// omits the output or the prompt is completed from the estimate of
-			// the delivered output and the prompt.
 			estimate := service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 			if usage.CompletionTokens == 0 {
 				usage.CompletionTokens = estimate.CompletionTokens
@@ -383,7 +379,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
 			}
 		}
-		logger.LogError(c, common.LogText("responses stream failed after output was delivered, billing the delivered output: %s", streamErr.Error()))
+		logger.LogError(c, common.LogText("responses stream failed mid-stream, delegating settlement/pre-consume release to StreamStatus: %s", streamErr.Error()))
 		streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
 		helper.StreamErrorData(c, info.RelayFormat, streamErr)
@@ -396,6 +392,22 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		state.SetUsage(usage)
 	}
 	if info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+		return usage, nil
+	}
+	end := info.StreamStatus.OutcomeSnapshot()
+	if end.Response == relaycommon.ResponseOutcomeFailed ||
+		end.EndReason == relaycommon.StreamEndReasonTimeout ||
+		end.EndReason == relaycommon.StreamEndReasonScannerErr ||
+		end.EndReason == relaycommon.StreamEndReasonPanic ||
+		(end.EndReason == relaycommon.StreamEndReasonEOF && end.Response == relaycommon.ResponseOutcomeUnknown) {
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+		if c.Writer.Written() {
+			errMsg := "responses stream ended abnormally before completion"
+			if info.StreamStatus.EndError != nil {
+				errMsg = info.StreamStatus.EndError.Error()
+			}
+			helper.StreamErrorData(c, info.RelayFormat, types.NewOpenAIError(fmt.Errorf("%s", errMsg), types.ErrorCodeBadResponse, http.StatusBadGateway))
+		}
 		return usage, nil
 	}
 

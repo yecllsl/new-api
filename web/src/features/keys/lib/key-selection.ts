@@ -34,7 +34,7 @@ import type {
 // Constants (Aligned with website/catalog/display_tier.py & catalog-domain.js)
 // ============================================================================
 
-export const DEFAULT_RETAIL_MARKUP = 1.1
+export const DEFAULT_RETAIL_MARKUP = 1.0
 
 export const KEY_SELECTION_MODALITIES = [
   'all',
@@ -905,7 +905,7 @@ export interface FormattedRetailRange {
 }
 
 /**
- * Computes [fmt(E), fmt(E_jump * markup)] (default markup = 1.1), collapsing
+ * Computes [fmt(E), fmt(E_jump * markup)] (default markup = 1.0), collapsing
  * into a single value if both formatted bounds are equal.
  */
 export function formatRetailRange(
