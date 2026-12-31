@@ -174,6 +174,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		end.EndReason == relaycommon.StreamEndReasonScannerErr ||
 		end.EndReason == relaycommon.StreamEndReasonPanic ||
 		(end.EndReason == relaycommon.StreamEndReasonEOF && end.Response == relaycommon.ResponseOutcomeUnknown) {
+		if info.RelayFormat == types.RelayFormatOpenAI && lastStreamData != "" {
+			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+		}
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
 		return usage, nil

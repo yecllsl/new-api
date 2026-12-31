@@ -805,6 +805,7 @@ func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.R
 
 func TestUnpricedModelNeverFallsBackTo37Point5(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
 	oldSelfUse := operation_setting.SelfUseModeEnabled
 	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = oldSelfUse })
 

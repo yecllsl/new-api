@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -401,5 +402,69 @@ func TestOaiChatToResponsesStreamHandler_ErrorFrameAndRequireTerminal(t *testing
 		assert.Equal(t, relaycommon.ResponseOutcomeUnknown, snap.Response)
 		assert.Equal(t, relaycommon.StreamEndReasonEOF, snap.EndReason)
 		assert.NotContains(t, recorder.Body.String(), "event: response.completed")
+	})
+}
+
+type errAfterFirstReadCloser struct {
+	data []byte
+	sent bool
+	err  error
+}
+
+func (r *errAfterFirstReadCloser) Read(p []byte) (int, error) {
+	if !r.sent {
+		r.sent = true
+		n := copy(p, r.data)
+		if n < len(r.data) {
+			r.data = r.data[n:]
+			r.sent = false
+		}
+		return n, nil
+	}
+	return 0, r.err
+}
+
+func (r *errAfterFirstReadCloser) Close() error { return nil }
+
+func TestOaiStreamHandler_FlushesLastChunkWithoutDoneOnAbnormalTermination(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+	chunk := "data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"created\":1710000000,\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"one\"},\"finish_reason\":null}]}\n\n"
+
+	t.Run("scanner_error_after_single_chunk", func(t *testing.T) {
+		c, recorder, resp, info := newResponsesChatTestContext(t, "", true)
+		info.RelayFormat = types.RelayFormatOpenAI
+		resp.Body = &errAfterFirstReadCloser{data: []byte(chunk), err: errors.New("boom")}
+
+		usage, apiErr := OaiStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.NotNil(t, info.StreamStatus)
+		assert.Equal(t, relaycommon.StreamEndReasonScannerErr, info.StreamStatus.OutcomeSnapshot().EndReason)
+		got := recorder.Body.String()
+		assert.Contains(t, got, `"content":"one"`)
+		assert.NotContains(t, got, "data: [DONE]")
+	})
+
+	t.Run("abrupt_eof_after_single_chunk", func(t *testing.T) {
+		c, recorder, resp, info := newResponsesChatTestContext(t, chunk, true)
+		info.RelayFormat = types.RelayFormatOpenAI
+
+		usage, apiErr := OaiStreamHandler(c, info, resp)
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		require.NotNil(t, info.StreamStatus)
+		snap := info.StreamStatus.OutcomeSnapshot()
+		assert.Equal(t, relaycommon.StreamEndReasonEOF, snap.EndReason)
+		assert.Equal(t, relaycommon.ResponseOutcomeUnknown, snap.Response)
+		got := recorder.Body.String()
+		assert.Contains(t, got, `"content":"one"`)
+		assert.NotContains(t, got, "data: [DONE]")
 	})
 }
