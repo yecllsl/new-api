@@ -22,6 +22,7 @@ import type { KeySelectionCapabilities } from '../../types'
 import {
   buildSelectionScopePayload,
   convertOfficialPriceRange,
+  DEFAULT_RETAIL_MARKUP,
   DISPLAY_TIER_CONFIG,
   FAMILY_TIERS,
   formatDesensitizedScopeTags,
@@ -45,7 +46,7 @@ const capabilitiesFixture: KeySelectionCapabilities = {
   ],
   tier_calibration_ready: true,
   tier_calibration_notice: '分类准确率待校准',
-  default_markup: 1.1,
+  default_markup: 1.0,
   sample_models: {
     'llm:gpt': 'gpt-5',
     'llm:claude': 'claude-sonnet-4-5',
@@ -108,7 +109,14 @@ describe('key-selection domain helpers', () => {
     expect(formatRetailRate(1)).toBe('1.00')
     expect(formatRetailRate(1.32)).toBe('1.3')
 
+    expect(DEFAULT_RETAIL_MARKUP).toBe(1.0)
     expect(formatRetailRange(0.22, 0.33)).toEqual({
+      low: '0.22',
+      high: '0.33',
+      collapsed: false,
+      text: '0.22x – 0.33x',
+    })
+    expect(formatRetailRange(0.22, 0.33, 1.1)).toEqual({
       low: '0.22',
       high: '0.36',
       collapsed: false,
@@ -116,11 +124,23 @@ describe('key-selection domain helpers', () => {
     })
     expect(formatRetailRange(1.32, 1.32)).toEqual({
       low: '1.3',
+      high: '1.3',
+      collapsed: true,
+      text: '1.3x',
+    })
+    expect(formatRetailRange(1.32, 1.32, 1.1)).toEqual({
+      low: '1.3',
       high: '1.5',
       collapsed: false,
       text: '1.3x – 1.5x',
     })
     expect(formatRetailRange(0.1, 0.092)).toEqual({
+      low: '0.10',
+      high: '0.09',
+      collapsed: false,
+      text: '0.10x – 0.09x',
+    })
+    expect(formatRetailRange(0.1, 0.092, 1.1)).toEqual({
       low: '0.10',
       high: '0.10',
       collapsed: true,

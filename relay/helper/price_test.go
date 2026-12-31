@@ -802,3 +802,47 @@ func (s *priceTestReservation) GetPreConsumedQuota() int { return s.held }
 func (s *priceTestReservation) Reserve(quota int) error  { s.held = max(s.held, quota); return nil }
 
 func (s *priceTestReservation) ReserveBeforeSubmit(quota int) error { return s.Reserve(quota) }
+
+func TestUnpricedModelNeverFallsBackTo37Point5(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldSelfUse := operation_setting.SelfUseModeEnabled
+	t.Cleanup(func() { operation_setting.SelfUseModeEnabled = oldSelfUse })
+
+	for _, selfUse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("self_use=%v", selfUse), func(t *testing.T) {
+			operation_setting.SelfUseModeEnabled = selfUse
+			const modelName = "unpriced-b2-test-model"
+
+			ratio, ok, _ := ratio_setting.GetModelRatio(modelName)
+			assert.False(t, ok)
+			assert.Equal(t, 0.0, ratio)
+
+			val, usePrice, exists := ratio_setting.GetModelRatioOrPrice(modelName)
+			assert.False(t, usePrice)
+			assert.False(t, exists)
+			assert.Equal(t, 0.0, val)
+
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				OriginModelName: modelName,
+				UserGroup:       "default",
+				UsingGroup:      "default",
+				UserSetting:     dto.UserSetting{AcceptUnsetRatioModel: true},
+			}
+			_, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+			require.Error(t, err, "unpriced model must be rejected even with AcceptUnsetRatioModel/SelfUseModeEnabled")
+		})
+	}
+
+	// Legitimate built-in high-ratio official model must stay explicitly priced.
+	assert.Equal(t, 37.5, ratio_setting.GetDefaultModelRatioMap()["gpt-4.5-preview"])
+	savedRatios := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(savedRatios))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4.5-preview":37.5}`))
+	gpt45Ratio, ok, _ := ratio_setting.GetModelRatio("gpt-4.5-preview")
+	assert.True(t, ok)
+	assert.Equal(t, 37.5, gpt45Ratio)
+}

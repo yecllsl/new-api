@@ -61,6 +61,7 @@ import { cn } from '@/lib/utils'
 
 import type { ApiKeyFormValues } from '../lib/api-key-form'
 import {
+  DEFAULT_RETAIL_MARKUP,
   DISPLAY_TIER_CONFIG,
   FAMILY_OPTIONS,
   FAMILY_TIERS,
@@ -857,7 +858,9 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
                     {props.isDirect
                       ? t('zz.directNotApplicableShort')
                       : t('zz.retailBasisHint', {
-                          markup: capabilities.default_markup || 1.1,
+                          markup:
+                            capabilities.default_markup ||
+                            DEFAULT_RETAIL_MARKUP,
                         })}
                   </span>
                   {selection.maxRate.trim() !== '' && (
@@ -1228,7 +1231,7 @@ export function KeySelectionWorkbench(props: KeySelectionWorkbenchProps) {
         preview={props.preview}
         isPreviewLoading={props.isPreviewLoading}
         isPreviewError={props.isPreviewError}
-        defaultMarkup={capabilities.default_markup || 1.1}
+        defaultMarkup={capabilities.default_markup || DEFAULT_RETAIL_MARKUP}
         isUpdate={props.isUpdate}
         onRelaxMaxRate={props.onClearMaxRate}
         onRelaxTier={() => props.onSelectDisplayTier('')}

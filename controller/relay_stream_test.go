@@ -273,7 +273,7 @@ func TestRelayKeepAliveHonorsStreamSettings(t *testing.T) {
 }
 
 func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
-	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
 		t.Run(string(format), func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
@@ -292,10 +292,9 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, status.ResponseFailed(), "stream errors must not consume the successful-request rate limit")
 			require.Equal(t, http.StatusBadRequest, status.OutcomeSnapshot().ErrorStatus)
-			if format == types.RelayFormatClaude {
+			require.NotContains(t, recorder.Body.String(), "data: [DONE]")
+			if format == types.RelayFormatClaude || format == types.RelayFormatOpenAIResponses {
 				require.Contains(t, recorder.Body.String(), "event: error\n")
-			} else {
-				require.Contains(t, recorder.Body.String(), "data: [DONE]")
 			}
 		})
 	}

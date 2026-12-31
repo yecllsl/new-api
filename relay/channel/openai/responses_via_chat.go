@@ -162,6 +162,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		var chunk dto.ChatCompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
 			logger.LogError(c, common.LogText("failed to unmarshal chat stream response: %s", err.Error()))
+			info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponseBody), "api_error", http.StatusInternalServerError)
 			if failResponsesStream(err) {
 				upstreamFailure = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 				sr.Stop(upstreamFailure)
@@ -180,6 +181,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		results, err := service.ConvertStreamResponseChunk(c, info, state, &chunk)
 		if err != nil {
+			info.StreamStatus.MarkFailed(string(types.ErrorCodeBadResponse), "api_error", http.StatusInternalServerError)
 			if failResponsesStream(err) {
 				upstreamFailure = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 				sr.Stop(upstreamFailure)
@@ -210,19 +212,30 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 	usage := state.Usage()
 	noUpstreamUsage := usage == nil || usage.TotalTokens == 0
-	if upstreamFailure != nil && noUpstreamUsage && state.UsageText() == "" {
-		// The stream failed before any output reached the client, which
-		// already received response.failed: the request is not charged.
-		return nil, upstreamFailure
-	}
 	if noUpstreamUsage {
 		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		state.SetUsage(usage)
 	}
 	if upstreamFailure != nil {
+		// response.failed was already sent on the SSE stream; return (usage, nil)
+		// so controller.Relay does not append a duplicate error frame and
+		// PostTextConsumeQuota settles/releases uniformly via StreamStatus.
 		return usage, nil
 	}
 	if info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+		return usage, nil
+	}
+	end := info.StreamStatus.OutcomeSnapshot()
+	if end.Response == relaycommon.ResponseOutcomeFailed ||
+		end.EndReason == relaycommon.StreamEndReasonTimeout ||
+		end.EndReason == relaycommon.StreamEndReasonScannerErr ||
+		end.EndReason == relaycommon.StreamEndReasonPanic ||
+		(end.EndReason == relaycommon.StreamEndReasonEOF && end.Response == relaycommon.ResponseOutcomeUnknown) {
+		errMsg := "upstream chat stream ended abnormally before completion"
+		if info.StreamStatus.EndError != nil {
+			errMsg = info.StreamStatus.EndError.Error()
+		}
+		_ = failResponsesStream(fmt.Errorf("%s", errMsg))
 		return usage, nil
 	}
 

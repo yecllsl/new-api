@@ -329,8 +329,9 @@ func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
 }
 
-// StreamErrorData emits an error over an already-started SSE stream in either
-// Anthropic event: error or OpenAI data: {"error":...} + [DONE] format.
+// StreamErrorData emits an error over an already-started SSE stream in the
+// client's protocol format (Anthropic event: error, Responses event: error, or
+// OpenAI data: {"error":...}). It never emits a synthetic [DONE] terminator.
 func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
 	if c == nil || apiError == nil {
 		return
@@ -341,8 +342,16 @@ func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
 		return
 	}
+	if format == types.RelayFormatOpenAIResponses {
+		payload, err := common.Marshal(gin.H{"type": "error", "error": apiError.ToOpenAIError(upstreamURLs...)})
+		if err != nil {
+			common.SysError(common.LogText("error marshalling responses stream error: %s", err.Error()))
+			return
+		}
+		_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(payload))
+		return
+	}
 	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

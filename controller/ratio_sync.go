@@ -702,13 +702,15 @@ func buildDifferences(localData map[string]any, successfulChannels []struct {
 				// 默认为可信
 				confidenceMap[channel.name][modelName] = true
 
-				// 检查是否满足不可信条件：model_ratio为37.5且completion_ratio为1
+				// 检查是否满足不可信条件：model_ratio为37.5且completion_ratio为1（豁免内置显式高价官模，如 gpt-4.5-preview）
 				if modelRatioVal, ok := modelRatios[modelName]; ok {
 					if completionRatioVal, ok := completionRatios[modelName]; ok {
 						// 转换为float64进行比较
 						modelRatioFloat, modelRatioOK := asFloat64(modelRatioVal)
 						completionRatioFloat, completionRatioOK := asFloat64(completionRatioVal)
-						if modelRatioOK && completionRatioOK && nearlyEqual(modelRatioFloat, 37.5) && nearlyEqual(completionRatioFloat, 1.0) {
+						defaultRatio, hasDefault := ratio_setting.GetDefaultModelRatioMap()[ratio_setting.FormatMatchingModelName(modelName)]
+						isBuiltinOfficial375 := hasDefault && nearlyEqual(defaultRatio, 37.5)
+						if !isBuiltinOfficial375 && modelRatioOK && completionRatioOK && nearlyEqual(modelRatioFloat, 37.5) && nearlyEqual(completionRatioFloat, 1.0) {
 							confidenceMap[channel.name][modelName] = false
 						}
 					}

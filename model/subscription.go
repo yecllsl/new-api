@@ -36,6 +36,7 @@ const (
 var (
 	ErrSubscriptionOrderNotFound      = errors.New("subscription order not found")
 	ErrSubscriptionOrderStatusInvalid = errors.New("subscription order status invalid")
+	ErrSubscriptionQuotaExceeded      = errors.New("subscription quota exceeded")
 )
 
 const (
@@ -1434,7 +1435,7 @@ func RefundSubscriptionPreConsume(requestId string) error {
 			record.Status = "refunded"
 			return tx.Save(&record).Error
 		}
-		if err := PostConsumeUserSubscriptionDelta(record.UserSubscriptionId, -record.PreConsumed); err != nil {
+		if err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed); err != nil {
 			return err
 		}
 		record.Status = "refunded"
@@ -1537,6 +1538,68 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 	})
 }
 
+// PostConsumeSubscriptionAndTokenDelta atomically adjusts a subscription's
+// amount_used and the corresponding token's remain_quota/used_quota inside a
+// single DB transaction. When the AmountTotal gate rejects the delta, neither
+// table is modified. Redis token cache is refreshed only after commit.
+func PostConsumeSubscriptionAndTokenDelta(userSubscriptionId int, tokenId int, tokenKey string, isPlayground bool, delta int64) error {
+	if userSubscriptionId <= 0 {
+		return errors.New("invalid userSubscriptionId")
+	}
+	if delta == 0 {
+		return nil
+	}
+	if delta < 0 && -delta < 0 {
+		return errors.New("quota delta overflow")
+	}
+	var resolvedKey string
+	tokenUpdated := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta); err != nil {
+			return err
+		}
+		if isPlayground || tokenId <= 0 {
+			return nil
+		}
+		resolvedKey = tokenKey
+		if resolvedKey == "" && common.RedisEnabled {
+			var token Token
+			tokenErr := tx.Select("id", pendingBillingKeyCol()).Where("id = ?", tokenId).Take(&token).Error
+			if tokenErr != nil && !errors.Is(tokenErr, gorm.ErrRecordNotFound) {
+				return tokenErr
+			}
+			if errors.Is(tokenErr, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			resolvedKey = token.Key
+		}
+		tokenUpdates := map[string]any{
+			"accessed_time": common.GetTimestamp(),
+		}
+		if delta > 0 {
+			tokenUpdates["remain_quota"] = gorm.Expr("remain_quota - ?", delta)
+			tokenUpdates["used_quota"] = gorm.Expr("used_quota + ?", delta)
+		} else {
+			refund := -delta
+			tokenUpdates["remain_quota"] = gorm.Expr("remain_quota + ?", refund)
+			tokenUpdates["used_quota"] = gorm.Expr("used_quota - ?", refund)
+		}
+		res := tx.Model(&Token{}).Where("id = ?", tokenId).Updates(tokenUpdates)
+		if res.Error != nil {
+			return res.Error
+		}
+		tokenUpdated = res.RowsAffected > 0
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if tokenUpdated && resolvedKey != "" && common.RedisEnabled {
+		syncOrMarkDirtyPendingTokenQuotaCache(tokenId, resolvedKey, int(delta))
+	}
+	return nil
+}
+
 func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) error {
 	if userSubscriptionId <= 0 {
 		return errors.New("invalid userSubscriptionId")
@@ -1552,7 +1615,7 @@ func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, del
 	}
 	newUsed := max(sub.AmountUsed+delta, 0)
 	if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
-		return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
+		return fmt.Errorf("%w: subscription used exceeds total, used=%d total=%d", ErrSubscriptionQuotaExceeded, newUsed, sub.AmountTotal)
 	}
 	sub.AmountUsed = newUsed
 	return tx.Save(&sub).Error

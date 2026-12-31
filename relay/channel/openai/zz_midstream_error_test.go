@@ -178,6 +178,9 @@ func TestOaiResponsesStreamHandler_TopLevelErrorMarksFailed(t *testing.T) {
 	require.NotNil(t, usage)
 	require.NotNil(t, info.StreamStatus)
 	assert.True(t, info.StreamStatus.ResponseFailed())
+	got := recorder.Body.String()
+	assert.NotContains(t, got, "data: [DONE]")
+	assert.NotContains(t, got, "event: \n")
 }
 
 func TestOaiResponsesToChatStreamHandler_MidStreamFailureUsesStreamErrorDataNotJSON(t *testing.T) {
@@ -209,7 +212,6 @@ func TestOaiResponsesToChatStreamHandler_MidStreamFailureUsesStreamErrorDataNotJ
 				`"content":"partial text"`,
 				`"error":`,
 				`upstream midstream boom`,
-				`data: [DONE]`,
 			},
 		},
 		{
@@ -238,6 +240,7 @@ func TestOaiResponsesToChatStreamHandler_MidStreamFailureUsesStreamErrorDataNotJ
 			for _, want := range tc.wantContains {
 				assert.Contains(t, got, want)
 			}
+			assert.NotContains(t, got, "data: [DONE]")
 			// Every non-empty line in an SSE stream must follow SSE framing (event:/data:/:),
 			// never a raw JSON object starting with "{" from c.JSON.
 			for _, line := range strings.Split(got, "\n") {
@@ -386,7 +389,7 @@ func TestOaiChatToResponsesStreamHandler_ErrorFrameAndRequireTerminal(t *testing
 
 	t.Run("abrupt_eof_sets_expects_terminal_unknown_eof", func(t *testing.T) {
 		body := "data: {\"id\":\"chatcmpl_1\",\"object\":\"chat.completion.chunk\",\"created\":1710000000,\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
-		c, _, resp, info := newResponsesChatTestContext(t, body, true)
+		c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 
 		usage, apiErr := OaiChatToResponsesStreamHandler(c, info, resp)
@@ -397,5 +400,6 @@ func TestOaiChatToResponsesStreamHandler_ErrorFrameAndRequireTerminal(t *testing
 		assert.True(t, snap.ExpectsTerminal)
 		assert.Equal(t, relaycommon.ResponseOutcomeUnknown, snap.Response)
 		assert.Equal(t, relaycommon.StreamEndReasonEOF, snap.EndReason)
+		assert.NotContains(t, recorder.Body.String(), "event: response.completed")
 	})
 }
